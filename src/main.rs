@@ -79,6 +79,10 @@ enum Commands {
         /// Use Cloudflare region from local-ip-ranges.csv (e.g., "Portland", "Amsterdam", "US-OR")
         #[arg(long, conflicts_with = "target_ip")]
         cloudflare_region: Option<String>,
+
+        /// Print Cloudflare datacenter info before running test (fetches /cdn-cgi/trace)
+        #[arg(long)]
+        print_colo: bool,
     },
 }
 
@@ -106,6 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             simulate_truncate_percent,
             target_ip,
             cloudflare_region,
+            print_colo,
         } => {
             let config = client::ClientConfig {
                 url,
@@ -123,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 target_ip,
                 cloudflare_region,
                 cloudflare_ips: None, // Will be populated by Client::new if region is specified
+                print_colo,
             };
 
             let client = client::Client::new(config);

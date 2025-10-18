@@ -109,6 +109,24 @@ struct RequestStats {
     packets_corrupted: usize,
 }
 
+/// Fetch Cloudflare's /cdn-cgi/trace endpoint to get datacenter information
+async fn fetch_cloudflare_trace(config: &ClientConfig) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let client = build_http_client(config)?;
+
+    // Parse the target URL to get the base URL
+    let url = reqwest::Url::parse(&config.url)?;
+    let trace_url = format!("{}://{}/cdn-cgi/trace", url.scheme(), url.host_str().ok_or("Invalid URL: no host")?);
+
+    let response = client.get(&trace_url).send().await?;
+
+    if !response.status().is_success() {
+        return Err(format!("Failed to fetch /cdn-cgi/trace: HTTP {}", response.status()).into());
+    }
+
+    let body = response.text().await?;
+    Ok(body)
+}
+
 /// Parse the local-ip-ranges.csv file and extract IPs for a given region
 fn get_cloudflare_ips_for_region(region: &str) -> Result<Vec<IpAddr>, Box<dyn std::error::Error + Send + Sync>> {
     let csv_path = "local-ip-ranges.csv";
@@ -167,6 +185,7 @@ pub struct ClientConfig {
     pub target_ip: Option<String>,
     pub cloudflare_region: Option<String>,
     pub cloudflare_ips: Option<Vec<IpAddr>>, // Cached IPs for the region
+    pub print_colo: bool,
 }
 
 pub struct Client {
@@ -183,6 +202,7 @@ impl Client {
         println!("Client configuration:");
         println!("  Stream ID: {}", stream_id);
         println!("  Target URL: {}", config.url);
+        println!("  Print datacenter info: {}", config.print_colo);
         println!("  Threads: {}", config.threads);
         println!("  Requests per thread: {}", config.requests_per_thread);
         println!("  Packets per request: {}", config.packets_per_request);
@@ -257,6 +277,25 @@ impl Client {
     }
 
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Print Cloudflare datacenter info if requested
+        if self.config.print_colo {
+            println!("\n========================================");
+            println!("Cloudflare CDN-CGI Trace");
+            println!("========================================\n");
+
+            match fetch_cloudflare_trace(&self.config).await {
+                Ok(trace_output) => {
+                    println!("{}", trace_output);
+                }
+                Err(e) => {
+                    eprintln!("Failed to fetch /cdn-cgi/trace: {}", e);
+                    eprintln!("This may not be a Cloudflare-served endpoint.\n");
+                }
+            }
+
+            println!("========================================\n");
+        }
+
         let total_packets = self.config.threads
             * self.config.requests_per_thread
             * self.config.packets_per_request;
@@ -523,6 +562,7 @@ mod tests {
             target_ip: None,
             cloudflare_region: None,
             cloudflare_ips: None,
+            print_colo: false,
         };
 
         let result = create_packet_with_simulation(stream_id, 0, 100, 64, 0, &config);
@@ -551,6 +591,7 @@ mod tests {
             target_ip: None,
             cloudflare_region: None,
             cloudflare_ips: None,
+            print_colo: false,
         };
 
         // Try several sequences - should all be dropped
@@ -579,6 +620,7 @@ mod tests {
             target_ip: None,
             cloudflare_region: None,
             cloudflare_ips: None,
+            print_colo: false,
         };
 
         // Try several sequences - none should be dropped
@@ -607,6 +649,7 @@ mod tests {
             target_ip: None,
             cloudflare_region: None,
             cloudflare_ips: None,
+            print_colo: false,
         };
 
         // Create a non-corrupted packet for comparison
@@ -643,6 +686,7 @@ mod tests {
             target_ip: None,
             cloudflare_region: None,
             cloudflare_ips: None,
+            print_colo: false,
         };
 
         let config_clean = ClientConfig {
