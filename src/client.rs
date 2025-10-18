@@ -1,0 +1,212 @@
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+use crate::analysis::ClientAnalyzer;
+use crate::packet::Packet;
+
+pub struct ClientConfig {
+    pub url: String,
+    pub threads: usize,
+    pub requests_per_thread: usize,
+    pub packets_per_request: usize,
+    pub packet_payload_size: usize,
+    pub max_request_size: Option<usize>,
+    pub delay_ms: Option<u64>,
+}
+
+pub struct Client {
+    config: ClientConfig,
+    stream_id: Uuid,
+    analyzer: ClientAnalyzer,
+}
+
+impl Client {
+    pub fn new(config: ClientConfig) -> Self {
+        let stream_id = Uuid::new_v4();
+        let analyzer = ClientAnalyzer::new(config.threads);
+
+        println!("Client configuration:");
+        println!("  Stream ID: {}", stream_id);
+        println!("  Target URL: {}", config.url);
+        println!("  Threads: {}", config.threads);
+        println!("  Requests per thread: {}", config.requests_per_thread);
+        println!("  Packets per request: {}", config.packets_per_request);
+        println!("  Packet payload size: {} bytes", config.packet_payload_size);
+        if let Some(max_size) = config.max_request_size {
+            println!("  Max request size: {} bytes", max_size);
+        }
+        if let Some(delay) = config.delay_ms {
+            println!("  Delay between requests: {}ms", delay);
+        }
+
+        let total_packets = config.threads * config.requests_per_thread * config.packets_per_request;
+        println!("  Total packets to send: {}", total_packets);
+        println!();
+
+        Self {
+            config,
+            stream_id,
+            analyzer,
+        }
+    }
+
+    pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let total_packets = self.config.threads
+            * self.config.requests_per_thread
+            * self.config.packets_per_request;
+
+        println!("Starting client with {} threads...\n", self.config.threads);
+
+        let mut handles = Vec::new();
+
+        for thread_id in 0..self.config.threads {
+            let config = ClientConfig {
+                url: self.config.url.clone(),
+                threads: self.config.threads,
+                requests_per_thread: self.config.requests_per_thread,
+                packets_per_request: self.config.packets_per_request,
+                packet_payload_size: self.config.packet_payload_size,
+                max_request_size: self.config.max_request_size,
+                delay_ms: self.config.delay_ms,
+            };
+
+            let stream_id = self.stream_id;
+            let analyzer = self.analyzer.clone();
+
+            let handle = tokio::spawn(async move {
+                run_client_thread(
+                    thread_id,
+                    config,
+                    stream_id,
+                    total_packets as u64,
+                    analyzer,
+                )
+                .await
+            });
+
+            handles.push(handle);
+        }
+
+        // Wait for all threads to complete
+        for handle in handles {
+            handle.await??;
+        }
+
+        println!("\nAll threads completed!");
+        self.analyzer.print_summary();
+
+        Ok(())
+    }
+}
+
+async fn run_client_thread(
+    thread_id: usize,
+    config: ClientConfig,
+    stream_id: Uuid,
+    total_packets: u64,
+    analyzer: ClientAnalyzer,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Calculate sequence ID range for this thread
+    let packets_per_thread = config.requests_per_thread * config.packets_per_request;
+    let start_sequence = thread_id * packets_per_thread;
+
+    println!("Thread {} starting (sequences {} to {})",
+        thread_id,
+        start_sequence,
+        start_sequence + packets_per_thread - 1
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+
+    let mut current_sequence = start_sequence as u64;
+
+    for request_num in 0..config.requests_per_thread {
+        let start_time = Instant::now();
+
+        // Build request body with multiple packets
+        let mut request_body = Vec::new();
+        let mut packets_in_request = 0;
+
+        for _ in 0..config.packets_per_request {
+            let packet = Packet::new(
+                stream_id,
+                current_sequence,
+                total_packets,
+                config.packet_payload_size,
+            );
+
+            let encoded = packet.encode();
+
+            // Check if adding this packet would exceed max request size
+            if let Some(max_size) = config.max_request_size {
+                if request_body.len() + encoded.len() > max_size {
+                    break;
+                }
+            }
+
+            request_body.extend(encoded);
+            packets_in_request += 1;
+            current_sequence += 1;
+        }
+
+        // Send request
+        let result = client
+            .post(&config.url)
+            .header("Content-Type", "application/octet-stream")
+            .body(request_body.clone())
+            .send()
+            .await;
+
+        let duration = start_time.elapsed();
+        let duration_ms = duration.as_secs_f64() * 1000.0;
+
+        match result {
+            Ok(response) => {
+                let status = response.status();
+                if status.is_success() {
+                    analyzer.record_request(
+                        thread_id,
+                        true,
+                        duration_ms,
+                        packets_in_request,
+                        request_body.len(),
+                    );
+
+                    if (request_num + 1) % 10 == 0 || request_num == 0 {
+                        println!(
+                            "Thread {} progress: {}/{} requests ({} packets, {:.2}ms)",
+                            thread_id,
+                            request_num + 1,
+                            config.requests_per_thread,
+                            packets_in_request,
+                            duration_ms
+                        );
+                    }
+                } else {
+                    analyzer.record_request(thread_id, false, duration_ms, 0, 0);
+                    eprintln!(
+                        "Thread {} request {} failed with status: {}",
+                        thread_id, request_num, status
+                    );
+                }
+            }
+            Err(e) => {
+                analyzer.record_request(thread_id, false, duration_ms, 0, 0);
+                eprintln!(
+                    "Thread {} request {} failed with error: {}",
+                    thread_id, request_num, e
+                );
+            }
+        }
+
+        // Delay between requests if configured
+        if let Some(delay) = config.delay_ms {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
+    println!("Thread {} completed", thread_id);
+    Ok(())
+}
