@@ -2,4 +2,4 @@
 .claude/
 target/
 certs/
-result/
+result
