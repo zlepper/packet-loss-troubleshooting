@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use hyper::body::Incoming;
@@ -36,7 +36,7 @@ impl Server {
     }
 
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let addr = SocketAddr::from(([0, 0, 0, 0], self.port));
+        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port));
         let listener = TcpListener::bind(addr).await?;
 
         println!("Server listening on http://{}", addr);
@@ -119,25 +119,17 @@ async fn handle_request(
                 // No more complete packets
                 break;
             }
-            Err(ParseError::InvalidCrc) => {
+            Err(ParseError::Crc) => {
                 corrupted += 1;
                 eprintln!("ERROR: Invalid CRC detected");
             }
-            Err(ParseError::InvalidStartMagic) => {
+            Err(ParseError::StartMagic) => {
                 corrupted += 1;
                 eprintln!("ERROR: Invalid start magic");
             }
-            Err(ParseError::InvalidEndMagic) => {
+            Err(ParseError::EndMagic) => {
                 corrupted += 1;
                 eprintln!("ERROR: Invalid end magic");
-            }
-            Err(ParseError::PayloadLengthMismatch) => {
-                corrupted += 1;
-                eprintln!("ERROR: Payload length mismatch");
-            }
-            Err(ParseError::Incomplete) => {
-                // This shouldn't happen since we have the full body
-                break;
             }
         }
     }

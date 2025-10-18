@@ -7,9 +7,7 @@ use crate::packet::Packet;
 
 #[derive(Debug, Clone)]
 pub struct PacketInfo {
-    pub sequence_id: u64,
     pub timestamp_nanos: u64,
-    pub received_at: Instant,
 }
 
 #[derive(Debug)]
@@ -44,22 +42,13 @@ impl StreamStats {
         }
         self.last_received = Some(now);
 
-        if self.packets.contains_key(&packet.sequence_id) {
-            self.duplicates.push(packet.sequence_id);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.packets.entry(packet.sequence_id) {
+            e.insert(PacketInfo {
+                timestamp_nanos: packet.timestamp_nanos,
+            });
         } else {
-            self.packets.insert(
-                packet.sequence_id,
-                PacketInfo {
-                    sequence_id: packet.sequence_id,
-                    timestamp_nanos: packet.timestamp_nanos,
-                    received_at: now,
-                },
-            );
+            self.duplicates.push(packet.sequence_id);
         }
-    }
-
-    pub fn record_corruption(&mut self) {
-        self.corrupted_count += 1;
     }
 
     pub fn missing_sequences(&self) -> Vec<u64> {
@@ -74,10 +63,6 @@ impl StreamStats {
 
     pub fn received_count(&self) -> usize {
         self.packets.len()
-    }
-
-    pub fn is_complete(&self) -> bool {
-        self.received_count() == self.total_expected as usize
     }
 
     pub fn loss_percentage(&self) -> f64 {
@@ -127,15 +112,14 @@ impl StreamStats {
             .values()
             .filter_map(|info| {
                 let sent_nanos = info.timestamp_nanos;
-                let received_nanos = info.received_at.elapsed().as_nanos() as u64;
                 let now_nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .ok()?
                     .as_nanos() as u64;
 
-                // Calculate latency: when we received it relative to when it was sent
+                // Calculate latency: time from when packet was sent to when it was received
                 if now_nanos > sent_nanos {
-                    let latency_nanos = now_nanos - sent_nanos - received_nanos;
+                    let latency_nanos = now_nanos - sent_nanos;
                     Some(latency_nanos as f64 / 1_000_000.0) // Convert to milliseconds
                 } else {
                     None
@@ -147,14 +131,19 @@ impl StreamStats {
             return;
         }
 
-        latencies.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
-        let min = latencies.first().unwrap();
-        let max = latencies.last().unwrap();
-        let avg = latencies.iter().sum::<f64>() / latencies.len() as f64;
-        let median = latencies[latencies.len() / 2];
-        let p95 = latencies[(latencies.len() as f64 * 0.95) as usize];
-        let p99 = latencies[(latencies.len() as f64 * 0.99) as usize];
+        let count = latencies.len();
+        let min = *latencies.first().unwrap();
+        let max = *latencies.last().unwrap();
+        let avg = latencies.iter().sum::<f64>() / count as f64;
+        let median = latencies[count / 2];
+
+        // Ensure we don't go out of bounds for percentiles
+        let p95_idx = ((count as f64 * 0.95) as usize).min(count - 1);
+        let p99_idx = ((count as f64 * 0.99) as usize).min(count - 1);
+        let p95 = latencies[p95_idx];
+        let p99 = latencies[p99_idx];
 
         println!("\nLatency statistics (ms):");
         println!("  Min: {:.2}", min);
@@ -186,24 +175,11 @@ impl ServerAnalyzer {
         stats.add_packet(packet);
     }
 
-    pub fn record_corruption(&self, stream_id: Uuid, total_packets: u64) {
-        let mut streams = self.streams.lock().unwrap();
-        let stats = streams
-            .entry(stream_id)
-            .or_insert_with(|| StreamStats::new(stream_id, total_packets));
-        stats.record_corruption();
-    }
-
     pub fn print_all_summaries(&self) {
         let streams = self.streams.lock().unwrap();
         for stats in streams.values() {
             stats.print_summary();
         }
-    }
-
-    pub fn get_stream_ids(&self) -> Vec<Uuid> {
-        let streams = self.streams.lock().unwrap();
-        streams.keys().copied().collect()
     }
 }
 
@@ -250,7 +226,7 @@ pub struct ClientAnalyzer {
 impl ClientAnalyzer {
     pub fn new(num_threads: usize) -> Self {
         let stats: Vec<ClientThreadStats> = (0..num_threads)
-            .map(|i| ClientThreadStats::new(i))
+            .map(ClientThreadStats::new)
             .collect();
 
         Self {
@@ -307,14 +283,19 @@ impl ClientAnalyzer {
             .collect();
 
         if !all_durations.is_empty() {
-            all_durations.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            all_durations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
-            let min = all_durations.first().unwrap();
-            let max = all_durations.last().unwrap();
-            let avg = all_durations.iter().sum::<f64>() / all_durations.len() as f64;
-            let median = all_durations[all_durations.len() / 2];
-            let p95 = all_durations[(all_durations.len() as f64 * 0.95) as usize];
-            let p99 = all_durations[(all_durations.len() as f64 * 0.99) as usize];
+            let count = all_durations.len();
+            let min = *all_durations.first().unwrap();
+            let max = *all_durations.last().unwrap();
+            let avg = all_durations.iter().sum::<f64>() / count as f64;
+            let median = all_durations[count / 2];
+
+            // Ensure we don't go out of bounds for percentiles
+            let p95_idx = ((count as f64 * 0.95) as usize).min(count - 1);
+            let p99_idx = ((count as f64 * 0.99) as usize).min(count - 1);
+            let p95 = all_durations[p95_idx];
+            let p99 = all_durations[p99_idx];
 
             println!("\nRequest duration statistics (ms):");
             println!("  Min: {:.2}", min);

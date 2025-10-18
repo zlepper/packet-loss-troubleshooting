@@ -5,6 +5,7 @@ pub const END_MAGIC: u32 = 0xBEEFDEAD;
 pub const HEADER_SIZE: usize = 4 + 16 + 8 + 8 + 8 + 4; // magic + uuid + seq + total + ts + len
 pub const FOOTER_SIZE: usize = 4 + 4; // crc + end_magic
 pub const MIN_PACKET_SIZE: usize = HEADER_SIZE + FOOTER_SIZE;
+const PAYLOAD_FILL_PATTERN: u8 = 0xAA;
 
 #[derive(Debug, Clone)]
 pub struct Packet {
@@ -17,15 +18,17 @@ pub struct Packet {
 
 impl Packet {
     pub fn new(stream_id: Uuid, sequence_id: u64, total_packets: u64, payload_size: usize) -> Self {
+        let timestamp_nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("System time is before UNIX epoch")
+            .as_nanos() as u64;
+
         Self {
             stream_id,
             sequence_id,
             total_packets,
-            timestamp_nanos: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64,
-            payload: vec![0xAA; payload_size], // Fill with pattern
+            timestamp_nanos,
+            payload: vec![PAYLOAD_FILL_PATTERN; payload_size],
         }
     }
 
@@ -50,23 +53,23 @@ impl Packet {
 
         buffer
     }
-
-    pub fn packet_size(payload_size: usize) -> usize {
-        MIN_PACKET_SIZE + payload_size
-    }
 }
 
 #[derive(Debug)]
 pub enum ParseError {
-    Incomplete,
-    InvalidStartMagic,
-    InvalidEndMagic,
-    InvalidCrc,
-    PayloadLengthMismatch,
+    StartMagic,
+    EndMagic,
+    Crc,
 }
 
 pub struct PacketParser {
     buffer: Vec<u8>,
+}
+
+impl Default for PacketParser {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PacketParser {
@@ -134,7 +137,7 @@ impl PacketParser {
             packet_data[3],
         ]);
         if start_magic != START_MAGIC {
-            return Err(ParseError::InvalidStartMagic);
+            return Err(ParseError::StartMagic);
         }
 
         // Parse fields
@@ -178,7 +181,7 @@ impl PacketParser {
         if stored_crc != calculated_crc {
             // Remove this packet and continue
             self.buffer.drain(..expected_total_size);
-            return Err(ParseError::InvalidCrc);
+            return Err(ParseError::Crc);
         }
 
         // Verify end magic
@@ -192,7 +195,7 @@ impl PacketParser {
 
         if end_magic != END_MAGIC {
             self.buffer.drain(..expected_total_size);
-            return Err(ParseError::InvalidEndMagic);
+            return Err(ParseError::EndMagic);
         }
 
         // Remove parsed packet from buffer

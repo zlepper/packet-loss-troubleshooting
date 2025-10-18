@@ -14,6 +14,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // Client args are only created once at startup
 enum Commands {
     /// Run in server mode to receive and analyze packets
     Server {

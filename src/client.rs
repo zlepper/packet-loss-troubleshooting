@@ -6,6 +6,101 @@ use serde::Deserialize;
 use crate::analysis::ClientAnalyzer;
 use crate::packet::Packet;
 
+// Constants for pseudo-random number generation
+const HASH_PRIME_1: u64 = 2654435761;
+const HASH_PRIME_2: u64 = 1597334677;
+const HASH_PRIME_3: u64 = 3141592653;
+const HASH_PRIME_4: u64 = 2718281828;
+
+/// Generate a pseudo-random value (0-99) based on sequence and thread ID
+/// Uses different hash primes for different random streams to avoid correlation
+fn pseudo_random(sequence: u64, thread_id: usize, variant: u8) -> f64 {
+    let (prime1, prime2) = match variant {
+        0 => (HASH_PRIME_1, HASH_PRIME_2),
+        1 => (HASH_PRIME_2, HASH_PRIME_1),
+        2 => (HASH_PRIME_3, HASH_PRIME_4),
+        3 => (HASH_PRIME_4, HASH_PRIME_3),
+        _ => (HASH_PRIME_1, HASH_PRIME_2),
+    };
+
+    let hash = ((sequence.wrapping_mul(prime1) ^ (thread_id as u64).wrapping_mul(prime2)) >> 32) % 100;
+    hash as f64
+}
+
+/// Build an HTTP client with optional DNS resolution override
+fn build_http_client(config: &ClientConfig) -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    let timeout = Duration::from_secs(config.timeout_secs.unwrap_or(30));
+    let mut client_builder = reqwest::Client::builder().timeout(timeout);
+
+    if let Some(ref target_ip) = config.target_ip {
+        // Parse the URL to get domain and port
+        let url = reqwest::Url::parse(&config.url)?;
+        let domain = url.host_str().ok_or("Invalid URL: no host")?;
+        let port = url.port_or_known_default().ok_or("Invalid URL: no port")?;
+
+        // Parse the target IP and create SocketAddr
+        let addr: std::net::SocketAddr = format!("{}:{}", target_ip, port).parse()?;
+        client_builder = client_builder.resolve(domain, addr);
+    } else if let Some(ref ips) = config.cloudflare_ips {
+        // Use cached Cloudflare IPs from the region
+        let url = reqwest::Url::parse(&config.url)?;
+        let domain = url.host_str().ok_or("Invalid URL: no host")?;
+        let port = url.port_or_known_default().ok_or("Invalid URL: no port")?;
+
+        // Convert IPs to SocketAddrs
+        let addrs: Vec<std::net::SocketAddr> = ips
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, port))
+            .collect();
+
+        client_builder = client_builder.resolve_to_addrs(domain, &addrs);
+    }
+
+    Ok(client_builder.build()?)
+}
+
+/// Create a packet with simulations applied, returns encoded bytes and whether to skip
+fn create_packet_with_simulation(
+    stream_id: Uuid,
+    current_sequence: u64,
+    total_packets: u64,
+    payload_size: usize,
+    thread_id: usize,
+    config: &ClientConfig,
+) -> Option<Vec<u8>> {
+    let packet = Packet::new(stream_id, current_sequence, total_packets, payload_size);
+    let mut encoded = packet.encode();
+
+    // Simulate packet drop
+    if let Some(drop_pct) = config.simulate_drop_percent {
+        if pseudo_random(current_sequence, thread_id, 0) < drop_pct {
+            println!("  [SIMULATION] Thread {} dropping packet seq={}", thread_id, current_sequence);
+            return None; // Drop this packet
+        }
+    }
+
+    // Simulate packet corruption (corrupt the CRC)
+    if let Some(corrupt_pct) = config.simulate_corrupt_percent {
+        if pseudo_random(current_sequence, thread_id, 1) < corrupt_pct {
+            println!("  [SIMULATION] Thread {} corrupting packet seq={}", thread_id, current_sequence);
+            let crc_offset = encoded.len() - 8; // CRC is 8 bytes from end (4 CRC + 4 end magic)
+            encoded[crc_offset] ^= 0xFF; // Flip bits in CRC
+        }
+    }
+
+    // Simulate packet truncation
+    if let Some(truncate_pct) = config.simulate_truncate_percent {
+        if pseudo_random(current_sequence, thread_id, 2) < truncate_pct {
+            let truncate_at = encoded.len() / 2;
+            println!("  [SIMULATION] Thread {} truncating packet seq={} at byte {}",
+                thread_id, current_sequence, truncate_at);
+            encoded.truncate(truncate_at);
+        }
+    }
+
+    Some(encoded)
+}
+
 #[derive(Deserialize)]
 struct RequestStats {
     packets_received: usize,
@@ -55,6 +150,7 @@ fn get_cloudflare_ips_for_region(region: &str) -> Result<Vec<IpAddr>, Box<dyn st
     Ok(ips)
 }
 
+#[derive(Clone)]
 pub struct ClientConfig {
     pub url: String,
     pub threads: usize,
@@ -170,24 +266,7 @@ impl Client {
         let mut handles = Vec::new();
 
         for thread_id in 0..self.config.threads {
-            let config = ClientConfig {
-                url: self.config.url.clone(),
-                threads: self.config.threads,
-                requests_per_thread: self.config.requests_per_thread,
-                packets_per_request: self.config.packets_per_request,
-                packet_payload_size: self.config.packet_payload_size,
-                max_request_size: self.config.max_request_size,
-                delay_ms: self.config.delay_ms,
-                timeout_secs: self.config.timeout_secs,
-                simulate_drop_percent: self.config.simulate_drop_percent,
-                simulate_corrupt_percent: self.config.simulate_corrupt_percent,
-                simulate_duplicate_percent: self.config.simulate_duplicate_percent,
-                simulate_truncate_percent: self.config.simulate_truncate_percent,
-                target_ip: self.config.target_ip.clone(),
-                cloudflare_region: self.config.cloudflare_region.clone(),
-                cloudflare_ips: self.config.cloudflare_ips.clone(),
-            };
-
+            let config = self.config.clone();
             let stream_id = self.stream_id;
             let analyzer = self.analyzer.clone();
 
@@ -234,41 +313,7 @@ async fn run_client_thread(
         start_sequence + packets_per_thread - 1
     );
 
-    // Build HTTP client with optional DNS override
-    let timeout = Duration::from_secs(config.timeout_secs.unwrap_or(30));
-    let mut client_builder = reqwest::Client::builder()
-        .timeout(timeout);
-
-    if let Some(ref target_ip) = config.target_ip {
-        // Parse the URL to get domain and port
-        let url = reqwest::Url::parse(&config.url)?;
-        let domain = url.host_str()
-            .ok_or_else(|| "Invalid URL: no host")?;
-        let port = url.port_or_known_default()
-            .ok_or_else(|| "Invalid URL: no port")?;
-
-        // Parse the target IP and create SocketAddr
-        let addr: std::net::SocketAddr = format!("{}:{}", target_ip, port).parse()?;
-
-        client_builder = client_builder.resolve(domain, addr);
-    } else if let Some(ref ips) = config.cloudflare_ips {
-        // Use cached Cloudflare IPs from the region
-        let url = reqwest::Url::parse(&config.url)?;
-        let domain = url.host_str()
-            .ok_or_else(|| "Invalid URL: no host")?;
-        let port = url.port_or_known_default()
-            .ok_or_else(|| "Invalid URL: no port")?;
-
-        // Convert IPs to SocketAddrs
-        let addrs: Vec<std::net::SocketAddr> = ips
-            .iter()
-            .map(|ip| std::net::SocketAddr::new(*ip, port))
-            .collect();
-
-        client_builder = client_builder.resolve_to_addrs(domain, &addrs);
-    }
-
-    let client = client_builder.build()?;
+    let client = build_http_client(&config)?;
 
     let mut current_sequence = start_sequence as u64;
 
@@ -280,55 +325,21 @@ async fn run_client_thread(
         let mut packets_in_request = 0;
 
         for _ in 0..config.packets_per_request {
-            let packet = Packet::new(
+            let encoded = create_packet_with_simulation(
                 stream_id,
                 current_sequence,
                 total_packets,
                 config.packet_payload_size,
+                thread_id,
+                &config,
             );
 
-            let mut encoded = packet.encode();
+            current_sequence += 1;
 
-            // Apply simulations using pseudo-random based on sequence and thread
-            // Use a simple hash to get a pseudo-random value between 0-100
-            let hash = ((current_sequence.wrapping_mul(2654435761) ^ (thread_id as u64).wrapping_mul(1597334677)) >> 32) % 100;
-            let random_value = hash as f64;
-
-            // Simulate packet drop
-            if let Some(drop_pct) = config.simulate_drop_percent {
-                if random_value < drop_pct {
-                    println!("  [SIMULATION] Thread {} dropping packet seq={}", thread_id, current_sequence);
-                    current_sequence += 1;
-                    continue; // Skip this packet
-                }
-            }
-
-            // Use different hash for corruption check
-            let hash2 = ((current_sequence.wrapping_mul(1597334677) ^ (thread_id as u64).wrapping_mul(2654435761)) >> 32) % 100;
-            let random_value2 = hash2 as f64;
-
-            // Simulate packet corruption (corrupt the CRC)
-            if let Some(corrupt_pct) = config.simulate_corrupt_percent {
-                if random_value2 < corrupt_pct {
-                    println!("  [SIMULATION] Thread {} corrupting packet seq={}", thread_id, current_sequence);
-                    let crc_offset = encoded.len() - 8; // CRC is 8 bytes from end (4 CRC + 4 end magic)
-                    encoded[crc_offset] ^= 0xFF; // Flip bits in CRC
-                }
-            }
-
-            // Use different hash for truncation check
-            let hash3 = ((current_sequence.wrapping_mul(3141592653) ^ (thread_id as u64).wrapping_mul(2718281828)) >> 32) % 100;
-            let random_value3 = hash3 as f64;
-
-            // Simulate packet truncation
-            if let Some(truncate_pct) = config.simulate_truncate_percent {
-                if random_value3 < truncate_pct {
-                    let truncate_at = encoded.len() / 2;
-                    println!("  [SIMULATION] Thread {} truncating packet seq={} at byte {}",
-                        thread_id, current_sequence, truncate_at);
-                    encoded.truncate(truncate_at);
-                }
-            }
+            // Skip if packet was dropped
+            let Some(encoded) = encoded else {
+                continue;
+            };
 
             // Check if adding this packet would exceed max request size
             if let Some(max_size) = config.max_request_size {
@@ -340,19 +351,13 @@ async fn run_client_thread(
             request_body.extend(&encoded);
             packets_in_request += 1;
 
-            // Use different hash for duplication check
-            let hash4 = ((current_sequence.wrapping_mul(2718281828) ^ (thread_id as u64).wrapping_mul(3141592653)) >> 32) % 100;
-            let random_value4 = hash4 as f64;
-
             // Simulate packet duplication
             if let Some(dup_pct) = config.simulate_duplicate_percent {
-                if random_value4 < dup_pct {
-                    println!("  [SIMULATION] Thread {} duplicating packet seq={}", thread_id, current_sequence);
+                if pseudo_random(current_sequence - 1, thread_id, 3) < dup_pct {
+                    println!("  [SIMULATION] Thread {} duplicating packet seq={}", thread_id, current_sequence - 1);
                     request_body.extend(&encoded);
                 }
             }
-
-            current_sequence += 1;
         }
 
         // Send request
