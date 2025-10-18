@@ -12,6 +12,10 @@ pub struct ClientConfig {
     pub packet_payload_size: usize,
     pub max_request_size: Option<usize>,
     pub delay_ms: Option<u64>,
+    pub simulate_drop_percent: Option<f64>,
+    pub simulate_corrupt_percent: Option<f64>,
+    pub simulate_duplicate_percent: Option<f64>,
+    pub simulate_truncate_percent: Option<f64>,
 }
 
 pub struct Client {
@@ -37,6 +41,27 @@ impl Client {
         }
         if let Some(delay) = config.delay_ms {
             println!("  Delay between requests: {}ms", delay);
+        }
+
+        // Print simulation settings if any are enabled
+        if config.simulate_drop_percent.is_some()
+            || config.simulate_corrupt_percent.is_some()
+            || config.simulate_duplicate_percent.is_some()
+            || config.simulate_truncate_percent.is_some()
+        {
+            println!("\n  ⚠️  SIMULATION MODE ENABLED:");
+            if let Some(pct) = config.simulate_drop_percent {
+                println!("    - Drop packets: {}%", pct);
+            }
+            if let Some(pct) = config.simulate_corrupt_percent {
+                println!("    - Corrupt packets (bad CRC): {}%", pct);
+            }
+            if let Some(pct) = config.simulate_duplicate_percent {
+                println!("    - Duplicate packets: {}%", pct);
+            }
+            if let Some(pct) = config.simulate_truncate_percent {
+                println!("    - Truncate packets: {}%", pct);
+            }
         }
 
         let total_packets = config.threads * config.requests_per_thread * config.packets_per_request;
@@ -68,6 +93,10 @@ impl Client {
                 packet_payload_size: self.config.packet_payload_size,
                 max_request_size: self.config.max_request_size,
                 delay_ms: self.config.delay_ms,
+                simulate_drop_percent: self.config.simulate_drop_percent,
+                simulate_corrupt_percent: self.config.simulate_corrupt_percent,
+                simulate_duplicate_percent: self.config.simulate_duplicate_percent,
+                simulate_truncate_percent: self.config.simulate_truncate_percent,
             };
 
             let stream_id = self.stream_id;
@@ -137,7 +166,48 @@ async fn run_client_thread(
                 config.packet_payload_size,
             );
 
-            let encoded = packet.encode();
+            let mut encoded = packet.encode();
+
+            // Apply simulations using pseudo-random based on sequence and thread
+            // Use a simple hash to get a pseudo-random value between 0-100
+            let hash = ((current_sequence.wrapping_mul(2654435761) ^ (thread_id as u64).wrapping_mul(1597334677)) >> 32) % 100;
+            let random_value = hash as f64;
+
+            // Simulate packet drop
+            if let Some(drop_pct) = config.simulate_drop_percent {
+                if random_value < drop_pct {
+                    println!("  [SIMULATION] Thread {} dropping packet seq={}", thread_id, current_sequence);
+                    current_sequence += 1;
+                    continue; // Skip this packet
+                }
+            }
+
+            // Use different hash for corruption check
+            let hash2 = ((current_sequence.wrapping_mul(1597334677) ^ (thread_id as u64).wrapping_mul(2654435761)) >> 32) % 100;
+            let random_value2 = hash2 as f64;
+
+            // Simulate packet corruption (corrupt the CRC)
+            if let Some(corrupt_pct) = config.simulate_corrupt_percent {
+                if random_value2 < corrupt_pct {
+                    println!("  [SIMULATION] Thread {} corrupting packet seq={}", thread_id, current_sequence);
+                    let crc_offset = encoded.len() - 8; // CRC is 8 bytes from end (4 CRC + 4 end magic)
+                    encoded[crc_offset] ^= 0xFF; // Flip bits in CRC
+                }
+            }
+
+            // Use different hash for truncation check
+            let hash3 = ((current_sequence.wrapping_mul(3141592653) ^ (thread_id as u64).wrapping_mul(2718281828)) >> 32) % 100;
+            let random_value3 = hash3 as f64;
+
+            // Simulate packet truncation
+            if let Some(truncate_pct) = config.simulate_truncate_percent {
+                if random_value3 < truncate_pct {
+                    let truncate_at = encoded.len() / 2;
+                    println!("  [SIMULATION] Thread {} truncating packet seq={} at byte {}",
+                        thread_id, current_sequence, truncate_at);
+                    encoded.truncate(truncate_at);
+                }
+            }
 
             // Check if adding this packet would exceed max request size
             if let Some(max_size) = config.max_request_size {
@@ -146,8 +216,21 @@ async fn run_client_thread(
                 }
             }
 
-            request_body.extend(encoded);
+            request_body.extend(&encoded);
             packets_in_request += 1;
+
+            // Use different hash for duplication check
+            let hash4 = ((current_sequence.wrapping_mul(2718281828) ^ (thread_id as u64).wrapping_mul(3141592653)) >> 32) % 100;
+            let random_value4 = hash4 as f64;
+
+            // Simulate packet duplication
+            if let Some(dup_pct) = config.simulate_duplicate_percent {
+                if random_value4 < dup_pct {
+                    println!("  [SIMULATION] Thread {} duplicating packet seq={}", thread_id, current_sequence);
+                    request_body.extend(&encoded);
+                }
+            }
+
             current_sequence += 1;
         }
 

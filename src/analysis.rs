@@ -110,7 +110,7 @@ impl StreamStats {
         }
 
         if !self.duplicates.is_empty() && self.duplicates.len() <= 20 {
-            println/home/rasmus/projects/mnp!("Duplicate sequence IDs: {:?}", self.duplicates);
+            println!("Duplicate sequence IDs: {:?}", self.duplicates);
         } else if !self.duplicates.is_empty() {
             println!("Duplicate sequence IDs (first 20): {:?}...", &self.duplicates[..20]);
         }

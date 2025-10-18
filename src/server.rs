@@ -31,27 +31,44 @@ impl Server {
         let listener = TcpListener::bind(addr).await?;
 
         println!("Server listening on http://{}", addr);
-        println!("Waiting for packets...\n");
+        println!("Waiting for packets... (Press Ctrl+C to view statistics and exit)\n");
 
         let analyzer = Arc::new(self.analyzer);
 
         loop {
-            let (stream, _) = listener.accept().await?;
-            let io = TokioIo::new(stream);
-            let analyzer = analyzer.clone();
+            tokio::select! {
+                result = listener.accept() => {
+                    match result {
+                        Ok((stream, _)) => {
+                            let io = TokioIo::new(stream);
+                            let analyzer = analyzer.clone();
 
-            tokio::task::spawn(async move {
-                if let Err(err) = http1::Builder::new()
-                    .serve_connection(
-                        io,
-                        service_fn(move |req| handle_request(req, analyzer.clone())),
-                    )
-                    .await
-                {
-                    eprintln!("Error serving connection: {:?}", err);
+                            tokio::task::spawn(async move {
+                                if let Err(err) = http1::Builder::new()
+                                    .serve_connection(
+                                        io,
+                                        service_fn(move |req| handle_request(req, analyzer.clone())),
+                                    )
+                                    .await
+                                {
+                                    eprintln!("Error serving connection: {:?}", err);
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            eprintln!("Error accepting connection: {:?}", e);
+                        }
+                    }
                 }
-            });
+                _ = tokio::signal::ctrl_c() => {
+                    println!("\n\nReceived Ctrl+C, shutting down...\n");
+                    print_final_report(&analyzer);
+                    break;
+                }
+            }
         }
+
+        Ok(())
     }
 }
 
@@ -76,17 +93,15 @@ async fn handle_request(
     let mut packets_received = 0;
     let mut corrupted = 0;
 
+    let mut stream_id = None;
+
     loop {
         match parser.parse_next() {
             Ok(Some(packet)) => {
+                if stream_id.is_none() {
+                    stream_id = Some(packet.stream_id);
+                }
                 packets_received += 1;
-                println!(
-                    "Received packet: stream={}, seq={}/{}, ts={}",
-                    packet.stream_id,
-                    packet.sequence_id,
-                    packet.total_packets - 1,
-                    packet.timestamp_nanos
-                );
                 analyzer.add_packet(&packet);
             }
             Ok(None) => {
@@ -116,6 +131,16 @@ async fn handle_request(
         }
     }
 
+    // Print a summary of what was received in this request
+    if packets_received > 0 || corrupted > 0 {
+        println!(
+            "Request: {} packets received{}, stream={}",
+            packets_received,
+            if corrupted > 0 { format!(", {} corrupted", corrupted) } else { String::new() },
+            stream_id.map(|id| id.to_string()).unwrap_or_else(|| "unknown".to_string())
+        );
+    }
+
     let response_msg = format!(
         "OK: Received {} packets, {} corrupted\n",
         packets_received, corrupted
@@ -127,7 +152,7 @@ async fn handle_request(
         .unwrap())
 }
 
-pub fn print_final_report(analyzer: &ServerAnalyzer) {
+fn print_final_report(analyzer: &ServerAnalyzer) {
     println!("\n========================================");
     println!("         FINAL SERVER REPORT");
     println!("========================================");

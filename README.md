@@ -63,6 +63,28 @@ cargo run -- client \
 - `--max-request-size` - Optional limit on HTTP request body size
 - `--delay-ms` - Optional delay between requests in milliseconds
 
+#### Simulation Flags (Testing)
+
+For testing server detection capabilities:
+
+- `--simulate-drop-percent <0-100>` - Randomly skip sending packets
+- `--simulate-corrupt-percent <0-100>` - Corrupt packet CRC checksums
+- `--simulate-duplicate-percent <0-100>` - Send duplicate packets
+- `--simulate-truncate-percent <0-100>` - Truncate packets mid-stream
+
+Example:
+```bash
+cargo run -- client \
+  --url http://localhost:8080 \
+  --threads 1 \
+  --requests-per-thread 10 \
+  --packets-per-request 20 \
+  --simulate-drop-percent 10 \
+  --simulate-corrupt-percent 5
+```
+
+This allows you to verify the server correctly detects packet loss, corruption, duplicates, and truncation.
+
 ## Example Testing Scenario
 
 **Terminal 1 - Start server:**

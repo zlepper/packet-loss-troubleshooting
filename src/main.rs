@@ -50,6 +50,22 @@ enum Commands {
         /// Delay between requests in milliseconds
         #[arg(short, long)]
         delay_ms: Option<u64>,
+
+        /// Simulate packet drops (0-100 percent)
+        #[arg(long)]
+        simulate_drop_percent: Option<f64>,
+
+        /// Simulate packet corruption via bad CRC (0-100 percent)
+        #[arg(long)]
+        simulate_corrupt_percent: Option<f64>,
+
+        /// Simulate duplicate packets (0-100 percent)
+        #[arg(long)]
+        simulate_duplicate_percent: Option<f64>,
+
+        /// Simulate truncated packets (0-100 percent)
+        #[arg(long)]
+        simulate_truncate_percent: Option<f64>,
     },
 }
 
@@ -70,6 +86,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             packet_payload_size,
             max_request_size,
             delay_ms,
+            simulate_drop_percent,
+            simulate_corrupt_percent,
+            simulate_duplicate_percent,
+            simulate_truncate_percent,
         } => {
             let config = client::ClientConfig {
                 url,
@@ -79,6 +99,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 packet_payload_size,
                 max_request_size,
                 delay_ms,
+                simulate_drop_percent,
+                simulate_corrupt_percent,
+                simulate_duplicate_percent,
+                simulate_truncate_percent,
             };
 
             let client = client::Client::new(config);
