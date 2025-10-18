@@ -257,4 +257,164 @@ mod tests {
 
         assert!(parser.parse_next().unwrap().is_none());
     }
+
+    #[test]
+    fn test_corrupted_crc() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 100, 64);
+        let mut encoded = packet.encode();
+
+        // Corrupt the CRC (4 bytes before the end magic)
+        let crc_offset = encoded.len() - 8;
+        encoded[crc_offset] ^= 0xFF;
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&encoded);
+
+        let result = parser.parse_next();
+        assert!(matches!(result, Err(ParseError::Crc)));
+    }
+
+    #[test]
+    fn test_corrupted_end_magic() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 100, 64);
+        let mut encoded = packet.encode();
+
+        // Corrupt the end magic
+        let end_magic_offset = encoded.len() - 4;
+        encoded[end_magic_offset] ^= 0xFF;
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&encoded);
+
+        let result = parser.parse_next();
+        assert!(matches!(result, Err(ParseError::EndMagic)));
+    }
+
+    #[test]
+    fn test_truncated_packet() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 100, 256);
+        let encoded = packet.encode();
+
+        // Truncate the packet halfway through
+        let truncated = &encoded[..encoded.len() / 2];
+
+        let mut parser = PacketParser::new();
+        parser.add_data(truncated);
+
+        // Should return None (incomplete packet)
+        let result = parser.parse_next().unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_garbage_before_packet() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 100, 64);
+        let encoded = packet.encode();
+
+        let mut data = vec![0xFF; 100]; // 100 bytes of garbage
+        data.extend_from_slice(&encoded);
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&data);
+
+        let decoded = parser.parse_next().unwrap().unwrap();
+        assert_eq!(decoded.sequence_id, 0);
+    }
+
+    #[test]
+    fn test_partial_packet_then_complete() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 5, 100, 128);
+        let encoded = packet.encode();
+
+        let split_at = encoded.len() / 2;
+        let part1 = &encoded[..split_at];
+        let part2 = &encoded[split_at..];
+
+        let mut parser = PacketParser::new();
+
+        // Add first part - should return None (incomplete)
+        parser.add_data(part1);
+        assert!(parser.parse_next().unwrap().is_none());
+
+        // Add second part - should now parse successfully
+        parser.add_data(part2);
+        let decoded = parser.parse_next().unwrap().unwrap();
+        assert_eq!(decoded.sequence_id, 5);
+    }
+
+    #[test]
+    fn test_zero_length_payload() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 10, 50, 0);
+        let encoded = packet.encode();
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&encoded);
+
+        let decoded = parser.parse_next().unwrap().unwrap();
+        assert_eq!(decoded.sequence_id, 10);
+        assert_eq!(decoded.payload.len(), 0);
+    }
+
+    #[test]
+    fn test_large_payload() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 1, 65536); // 64KB payload
+        let encoded = packet.encode();
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&encoded);
+
+        let decoded = parser.parse_next().unwrap().unwrap();
+        assert_eq!(decoded.payload.len(), 65536);
+    }
+
+    #[test]
+    fn test_packet_with_corruption_then_valid() {
+        let stream_id = Uuid::new_v4();
+        let bad_packet = Packet::new(stream_id, 0, 100, 64);
+        let good_packet = Packet::new(stream_id, 1, 100, 64);
+
+        let mut bad_encoded = bad_packet.encode();
+        let good_encoded = good_packet.encode();
+
+        // Corrupt the bad packet's CRC
+        let crc_offset = bad_encoded.len() - 8;
+        bad_encoded[crc_offset] ^= 0xFF;
+
+        let mut data = Vec::new();
+        data.extend_from_slice(&bad_encoded);
+        data.extend_from_slice(&good_encoded);
+
+        let mut parser = PacketParser::new();
+        parser.add_data(&data);
+
+        // First parse should fail with CRC error
+        let result1 = parser.parse_next();
+        assert!(matches!(result1, Err(ParseError::Crc)));
+
+        // Second parse should succeed with the good packet
+        let result2 = parser.parse_next().unwrap().unwrap();
+        assert_eq!(result2.sequence_id, 1);
+    }
+
+    #[test]
+    fn test_magic_numbers() {
+        assert_eq!(START_MAGIC, 0xDEADBEEF);
+        assert_eq!(END_MAGIC, 0xBEEFDEAD);
+    }
+
+    #[test]
+    fn test_payload_fill_pattern() {
+        let stream_id = Uuid::new_v4();
+        let packet = Packet::new(stream_id, 0, 1, 100);
+
+        // All payload bytes should be the fill pattern
+        assert!(packet.payload.iter().all(|&b| b == PAYLOAD_FILL_PATTERN));
+    }
 }

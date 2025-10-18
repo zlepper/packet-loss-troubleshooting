@@ -465,3 +465,199 @@ async fn run_client_thread(
     println!("Thread {} completed", thread_id);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pseudo_random_deterministic() {
+        // Same inputs should produce same outputs
+        let val1 = pseudo_random(42, 0, 0);
+        let val2 = pseudo_random(42, 0, 0);
+        assert_eq!(val1, val2);
+    }
+
+    #[test]
+    fn test_pseudo_random_range() {
+        // Values should be in range 0-99
+        for seq in 0..100 {
+            for thread_id in 0..10 {
+                for variant in 0..4 {
+                    let val = pseudo_random(seq, thread_id, variant);
+                    assert!(val >= 0.0 && val < 100.0, "Value {} out of range", val);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_pseudo_random_different_variants() {
+        // Different variants should produce different values (usually)
+        let val0 = pseudo_random(42, 0, 0);
+        let val1 = pseudo_random(42, 0, 1);
+        let val2 = pseudo_random(42, 0, 2);
+        let val3 = pseudo_random(42, 0, 3);
+
+        // At least some should be different
+        let all_same = val0 == val1 && val1 == val2 && val2 == val3;
+        assert!(!all_same, "All variants produced the same value");
+    }
+
+    #[test]
+    fn test_create_packet_with_simulation_no_simulation() {
+        let stream_id = Uuid::new_v4();
+        let config = ClientConfig {
+            url: "http://localhost:8080".to_string(),
+            threads: 1,
+            requests_per_thread: 1,
+            packets_per_request: 1,
+            packet_payload_size: 64,
+            max_request_size: None,
+            delay_ms: None,
+            timeout_secs: None,
+            simulate_drop_percent: None,
+            simulate_corrupt_percent: None,
+            simulate_duplicate_percent: None,
+            simulate_truncate_percent: None,
+            target_ip: None,
+            cloudflare_region: None,
+            cloudflare_ips: None,
+        };
+
+        let result = create_packet_with_simulation(stream_id, 0, 100, 64, 0, &config);
+        assert!(result.is_some());
+
+        let encoded = result.unwrap();
+        assert!(encoded.len() > 64); // Should have header + payload + footer
+    }
+
+    #[test]
+    fn test_create_packet_with_simulation_always_drop() {
+        let stream_id = Uuid::new_v4();
+        let config = ClientConfig {
+            url: "http://localhost:8080".to_string(),
+            threads: 1,
+            requests_per_thread: 1,
+            packets_per_request: 1,
+            packet_payload_size: 64,
+            max_request_size: None,
+            delay_ms: None,
+            timeout_secs: None,
+            simulate_drop_percent: Some(100.0), // Always drop
+            simulate_corrupt_percent: None,
+            simulate_duplicate_percent: None,
+            simulate_truncate_percent: None,
+            target_ip: None,
+            cloudflare_region: None,
+            cloudflare_ips: None,
+        };
+
+        // Try several sequences - should all be dropped
+        for seq in 0..10 {
+            let result = create_packet_with_simulation(stream_id, seq, 100, 64, 0, &config);
+            assert!(result.is_none(), "Packet {} was not dropped", seq);
+        }
+    }
+
+    #[test]
+    fn test_create_packet_with_simulation_never_drop() {
+        let stream_id = Uuid::new_v4();
+        let config = ClientConfig {
+            url: "http://localhost:8080".to_string(),
+            threads: 1,
+            requests_per_thread: 1,
+            packets_per_request: 1,
+            packet_payload_size: 64,
+            max_request_size: None,
+            delay_ms: None,
+            timeout_secs: None,
+            simulate_drop_percent: Some(0.0), // Never drop
+            simulate_corrupt_percent: None,
+            simulate_duplicate_percent: None,
+            simulate_truncate_percent: None,
+            target_ip: None,
+            cloudflare_region: None,
+            cloudflare_ips: None,
+        };
+
+        // Try several sequences - none should be dropped
+        for seq in 0..10 {
+            let result = create_packet_with_simulation(stream_id, seq, 100, 64, 0, &config);
+            assert!(result.is_some(), "Packet {} was dropped", seq);
+        }
+    }
+
+    #[test]
+    fn test_create_packet_with_simulation_corruption() {
+        let stream_id = Uuid::new_v4();
+        let config = ClientConfig {
+            url: "http://localhost:8080".to_string(),
+            threads: 1,
+            requests_per_thread: 1,
+            packets_per_request: 1,
+            packet_payload_size: 64,
+            max_request_size: None,
+            delay_ms: None,
+            timeout_secs: None,
+            simulate_drop_percent: None,
+            simulate_corrupt_percent: Some(100.0), // Always corrupt
+            simulate_duplicate_percent: None,
+            simulate_truncate_percent: None,
+            target_ip: None,
+            cloudflare_region: None,
+            cloudflare_ips: None,
+        };
+
+        // Create a non-corrupted packet for comparison
+        let config_clean = ClientConfig {
+            simulate_corrupt_percent: None,
+            ..config.clone()
+        };
+
+        for seq in 0..5 {
+            let corrupted = create_packet_with_simulation(stream_id, seq, 100, 64, 0, &config).unwrap();
+            let clean = create_packet_with_simulation(stream_id, seq, 100, 64, 0, &config_clean).unwrap();
+
+            // Corrupted packet should differ from clean packet (CRC was modified)
+            assert_ne!(corrupted, clean, "Corrupted packet seq={} matches clean packet", seq);
+        }
+    }
+
+    #[test]
+    fn test_create_packet_with_simulation_truncation() {
+        let stream_id = Uuid::new_v4();
+        let config = ClientConfig {
+            url: "http://localhost:8080".to_string(),
+            threads: 1,
+            requests_per_thread: 1,
+            packets_per_request: 1,
+            packet_payload_size: 256,
+            max_request_size: None,
+            delay_ms: None,
+            timeout_secs: None,
+            simulate_drop_percent: None,
+            simulate_corrupt_percent: None,
+            simulate_duplicate_percent: None,
+            simulate_truncate_percent: Some(100.0), // Always truncate
+            target_ip: None,
+            cloudflare_region: None,
+            cloudflare_ips: None,
+        };
+
+        let config_clean = ClientConfig {
+            simulate_truncate_percent: None,
+            ..config.clone()
+        };
+
+        for seq in 0..5 {
+            let truncated = create_packet_with_simulation(stream_id, seq, 100, 256, 0, &config).unwrap();
+            let clean = create_packet_with_simulation(stream_id, seq, 100, 256, 0, &config_clean).unwrap();
+
+            // Truncated packet should be smaller
+            assert!(truncated.len() < clean.len(),
+                "Truncated packet seq={} is not smaller (truncated={}, clean={})",
+                seq, truncated.len(), clean.len());
+        }
+    }
+}

@@ -27,6 +27,29 @@ pub struct Server {
     analyzer: ServerAnalyzer,
 }
 
+/// Detect gaps in sequence IDs and return (expected_count, gap_count)
+fn detect_sequence_gaps(sequence_ids: &[u64], packets_received: usize) -> (usize, usize) {
+    if sequence_ids.is_empty() {
+        return (packets_received, 0);
+    }
+
+    let mut sorted_ids = sequence_ids.to_vec();
+    sorted_ids.sort_unstable();
+
+    let min_seq = sorted_ids[0];
+    let max_seq = sorted_ids[sorted_ids.len() - 1];
+    let packets_expected = (max_seq - min_seq + 1) as usize;
+
+    // Handle duplicates: if we received more packets than expected, there are no gaps
+    let gaps_detected = if packets_expected > packets_received {
+        packets_expected - packets_received
+    } else {
+        0
+    };
+
+    (packets_expected, gaps_detected)
+}
+
 impl Server {
     pub fn new(port: u16) -> Self {
         Self {
@@ -135,16 +158,7 @@ async fn handle_request(
     }
 
     // Check for gaps in sequence IDs
-    let mut packets_expected = packets_received;
-    let mut gaps_detected = 0;
-
-    if !sequence_ids.is_empty() {
-        sequence_ids.sort();
-        let min_seq = *sequence_ids.first().unwrap();
-        let max_seq = *sequence_ids.last().unwrap();
-        packets_expected = (max_seq - min_seq + 1) as usize;
-        gaps_detected = packets_expected - packets_received;
-    }
+    let (packets_expected, gaps_detected) = detect_sequence_gaps(&sequence_ids, packets_received);
 
     // Print a summary of what was received in this request
     if packets_received > 0 || corrupted > 0 {
@@ -195,4 +209,89 @@ fn print_final_report(analyzer: &ServerAnalyzer) {
     println!("         FINAL SERVER REPORT");
     println!("========================================");
     analyzer.print_all_summaries();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_detect_sequence_gaps_no_gaps() {
+        let sequence_ids = vec![0, 1, 2, 3, 4];
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 5);
+        assert_eq!(expected, 5);
+        assert_eq!(gaps, 0);
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_with_gaps() {
+        let sequence_ids = vec![0, 2, 4]; // Missing 1 and 3
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 3);
+        assert_eq!(expected, 5); // 0 to 4 = 5 packets
+        assert_eq!(gaps, 2); // Missing 2 packets
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_single_gap() {
+        let sequence_ids = vec![0, 1, 3, 4]; // Missing 2
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 4);
+        assert_eq!(expected, 5);
+        assert_eq!(gaps, 1);
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_empty() {
+        let sequence_ids: Vec<u64> = vec![];
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 0);
+        assert_eq!(expected, 0);
+        assert_eq!(gaps, 0);
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_single_packet() {
+        let sequence_ids = vec![42];
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 1);
+        assert_eq!(expected, 1);
+        assert_eq!(gaps, 0);
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_large_gap() {
+        let sequence_ids = vec![0, 100]; // Missing 1-99
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 2);
+        assert_eq!(expected, 101); // 0 to 100 = 101 packets
+        assert_eq!(gaps, 99); // Missing 99 packets
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_unordered() {
+        let sequence_ids = vec![4, 2, 0, 3, 1]; // Unordered but no gaps
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 5);
+        assert_eq!(expected, 5);
+        assert_eq!(gaps, 0);
+    }
+
+    #[test]
+    fn test_detect_sequence_gaps_duplicates() {
+        let sequence_ids = vec![0, 1, 1, 2, 2, 2]; // Duplicates
+        let (expected, gaps) = detect_sequence_gaps(&sequence_ids, 6);
+        assert_eq!(expected, 3); // 0 to 2 = 3 unique positions
+        assert_eq!(gaps, 0); // Actually received more than expected (duplicates)
+    }
+
+    #[test]
+    fn test_request_stats_serialization() {
+        let stats = RequestStats {
+            packets_received: 10,
+            packets_expected: 12,
+            packets_missing: 2,
+            packets_corrupted: 1,
+        };
+
+        let json = serde_json::to_string(&stats).unwrap();
+        assert!(json.contains("\"packets_received\":10"));
+        assert!(json.contains("\"packets_expected\":12"));
+        assert!(json.contains("\"packets_missing\":2"));
+        assert!(json.contains("\"packets_corrupted\":1"));
+    }
 }
