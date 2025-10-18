@@ -62,63 +62,43 @@ pub enum ParseError {
     Crc,
 }
 
-pub struct PacketParser {
-    buffer: Vec<u8>,
+pub struct PacketParser<'a> {
+    buffer: &'a [u8],
 }
 
-impl Default for PacketParser {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PacketParser {
-    pub fn new() -> Self {
-        Self {
-            buffer: Vec::new(),
-        }
-    }
-
-    pub fn add_data(&mut self, data: &[u8]) {
-        self.buffer.extend_from_slice(data);
+impl<'a> PacketParser<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { buffer: data }
     }
 
     pub fn parse_next(&mut self) -> Result<Option<Packet>, ParseError> {
-        // Look for START_MAGIC
+        // Fast path: check if buffer starts with START_MAGIC
         let start_magic_bytes = START_MAGIC.to_be_bytes();
-        let start_pos = self.buffer
-            .windows(4)
-            .position(|window| window == start_magic_bytes);
-
-        let start_pos = match start_pos {
-            Some(pos) => pos,
-            None => {
-                // No start magic found, keep last 3 bytes in case magic is split
-                if self.buffer.len() > 3 {
-                    self.buffer.drain(..self.buffer.len() - 3);
+        let start_pos = if self.buffer.len() >= 4 && &self.buffer[..4] == start_magic_bytes {
+            0
+        } else {
+            // Slow path: search for START_MAGIC
+            match self.buffer.windows(4).position(|w| w == start_magic_bytes) {
+                Some(pos) => pos,
+                None => {
+                    // No start magic found, keep last 3 bytes in case magic is split
+                    let keep = self.buffer.len().saturating_sub(3);
+                    self.buffer = &self.buffer[keep..];
+                    return Ok(None);
                 }
-                return Ok(None);
             }
         };
 
-        // Remove any garbage before start_pos
-        if start_pos > 0 {
-            self.buffer.drain(..start_pos);
-        }
+        // Advance buffer past any garbage
+        self.buffer = &self.buffer[start_pos..];
 
         // Check if we have enough data for minimum packet
         if self.buffer.len() < MIN_PACKET_SIZE {
             return Ok(None);
         }
 
-        // Parse header to get payload length
-        let payload_len = u32::from_be_bytes([
-            self.buffer[44],
-            self.buffer[45],
-            self.buffer[46],
-            self.buffer[47],
-        ]) as usize;
-
+        // Parse payload length from header
+        let payload_len = u32::from_be_bytes(self.buffer[44..48].try_into().unwrap()) as usize;
         let expected_total_size = MIN_PACKET_SIZE + payload_len;
 
         // Check if we have the complete packet
@@ -126,42 +106,13 @@ impl PacketParser {
             return Ok(None);
         }
 
-        // Extract packet data
         let packet_data = &self.buffer[..expected_total_size];
 
-        // Verify start magic (already checked, but be explicit)
-        let start_magic = u32::from_be_bytes([
-            packet_data[0],
-            packet_data[1],
-            packet_data[2],
-            packet_data[3],
-        ]);
-        if start_magic != START_MAGIC {
-            return Err(ParseError::StartMagic);
-        }
-
-        // Parse fields
-        let stream_id = Uuid::from_bytes([
-            packet_data[4], packet_data[5], packet_data[6], packet_data[7],
-            packet_data[8], packet_data[9], packet_data[10], packet_data[11],
-            packet_data[12], packet_data[13], packet_data[14], packet_data[15],
-            packet_data[16], packet_data[17], packet_data[18], packet_data[19],
-        ]);
-
-        let sequence_id = u64::from_be_bytes([
-            packet_data[20], packet_data[21], packet_data[22], packet_data[23],
-            packet_data[24], packet_data[25], packet_data[26], packet_data[27],
-        ]);
-
-        let total_packets = u64::from_be_bytes([
-            packet_data[28], packet_data[29], packet_data[30], packet_data[31],
-            packet_data[32], packet_data[33], packet_data[34], packet_data[35],
-        ]);
-
-        let timestamp_nanos = u64::from_be_bytes([
-            packet_data[36], packet_data[37], packet_data[38], packet_data[39],
-            packet_data[40], packet_data[41], packet_data[42], packet_data[43],
-        ]);
+        // Parse fields using slice operations
+        let stream_id = Uuid::from_bytes(packet_data[4..20].try_into().unwrap());
+        let sequence_id = u64::from_be_bytes(packet_data[20..28].try_into().unwrap());
+        let total_packets = u64::from_be_bytes(packet_data[28..36].try_into().unwrap());
+        let timestamp_nanos = u64::from_be_bytes(packet_data[36..44].try_into().unwrap());
 
         // Extract payload
         let payload_start = HEADER_SIZE;
@@ -170,36 +121,25 @@ impl PacketParser {
 
         // Verify CRC32
         let crc_offset = payload_end;
-        let stored_crc = u32::from_be_bytes([
-            packet_data[crc_offset],
-            packet_data[crc_offset + 1],
-            packet_data[crc_offset + 2],
-            packet_data[crc_offset + 3],
-        ]);
-
+        let stored_crc = u32::from_be_bytes(packet_data[crc_offset..crc_offset + 4].try_into().unwrap());
         let calculated_crc = crc32fast::hash(&packet_data[..crc_offset]);
+
         if stored_crc != calculated_crc {
-            // Remove this packet and continue
-            self.buffer.drain(..expected_total_size);
+            self.buffer = &self.buffer[expected_total_size..];
             return Err(ParseError::Crc);
         }
 
         // Verify end magic
         let end_magic_offset = crc_offset + 4;
-        let end_magic = u32::from_be_bytes([
-            packet_data[end_magic_offset],
-            packet_data[end_magic_offset + 1],
-            packet_data[end_magic_offset + 2],
-            packet_data[end_magic_offset + 3],
-        ]);
+        let end_magic = u32::from_be_bytes(packet_data[end_magic_offset..end_magic_offset + 4].try_into().unwrap());
 
         if end_magic != END_MAGIC {
-            self.buffer.drain(..expected_total_size);
+            self.buffer = &self.buffer[expected_total_size..];
             return Err(ParseError::EndMagic);
         }
 
-        // Remove parsed packet from buffer
-        self.buffer.drain(..expected_total_size);
+        // Advance buffer past this packet
+        self.buffer = &self.buffer[expected_total_size..];
 
         Ok(Some(Packet {
             stream_id,
@@ -221,8 +161,7 @@ mod tests {
         let packet = Packet::new(stream_id, 42, 100, 256);
         let encoded = packet.encode();
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&encoded);
+        let mut parser = PacketParser::new(&encoded);
 
         let decoded = parser.parse_next().unwrap().unwrap();
         assert_eq!(decoded.stream_id, stream_id);
@@ -243,8 +182,7 @@ mod tests {
         data.extend_from_slice(&packet2.encode());
         data.extend_from_slice(&packet3.encode());
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&data);
+        let mut parser = PacketParser::new(&data);
 
         let p1 = parser.parse_next().unwrap().unwrap();
         assert_eq!(p1.sequence_id, 0);
@@ -268,8 +206,7 @@ mod tests {
         let crc_offset = encoded.len() - 8;
         encoded[crc_offset] ^= 0xFF;
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&encoded);
+        let mut parser = PacketParser::new(&encoded);
 
         let result = parser.parse_next();
         assert!(matches!(result, Err(ParseError::Crc)));
@@ -285,8 +222,7 @@ mod tests {
         let end_magic_offset = encoded.len() - 4;
         encoded[end_magic_offset] ^= 0xFF;
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&encoded);
+        let mut parser = PacketParser::new(&encoded);
 
         let result = parser.parse_next();
         assert!(matches!(result, Err(ParseError::EndMagic)));
@@ -301,8 +237,7 @@ mod tests {
         // Truncate the packet halfway through
         let truncated = &encoded[..encoded.len() / 2];
 
-        let mut parser = PacketParser::new();
-        parser.add_data(truncated);
+        let mut parser = PacketParser::new(truncated);
 
         // Should return None (incomplete packet)
         let result = parser.parse_next().unwrap();
@@ -318,8 +253,7 @@ mod tests {
         let mut data = vec![0xFF; 100]; // 100 bytes of garbage
         data.extend_from_slice(&encoded);
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&data);
+        let mut parser = PacketParser::new(&data);
 
         let decoded = parser.parse_next().unwrap().unwrap();
         assert_eq!(decoded.sequence_id, 0);
@@ -332,18 +266,14 @@ mod tests {
         let encoded = packet.encode();
 
         let split_at = encoded.len() / 2;
-        let part1 = &encoded[..split_at];
-        let part2 = &encoded[split_at..];
 
-        let mut parser = PacketParser::new();
+        // Test partial packet returns None
+        let mut parser1 = PacketParser::new(&encoded[..split_at]);
+        assert!(parser1.parse_next().unwrap().is_none());
 
-        // Add first part - should return None (incomplete)
-        parser.add_data(part1);
-        assert!(parser.parse_next().unwrap().is_none());
-
-        // Add second part - should now parse successfully
-        parser.add_data(part2);
-        let decoded = parser.parse_next().unwrap().unwrap();
+        // Test complete packet parses successfully
+        let mut parser2 = PacketParser::new(&encoded);
+        let decoded = parser2.parse_next().unwrap().unwrap();
         assert_eq!(decoded.sequence_id, 5);
     }
 
@@ -353,8 +283,7 @@ mod tests {
         let packet = Packet::new(stream_id, 10, 50, 0);
         let encoded = packet.encode();
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&encoded);
+        let mut parser = PacketParser::new(&encoded);
 
         let decoded = parser.parse_next().unwrap().unwrap();
         assert_eq!(decoded.sequence_id, 10);
@@ -367,8 +296,7 @@ mod tests {
         let packet = Packet::new(stream_id, 0, 1, 65536); // 64KB payload
         let encoded = packet.encode();
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&encoded);
+        let mut parser = PacketParser::new(&encoded);
 
         let decoded = parser.parse_next().unwrap().unwrap();
         assert_eq!(decoded.payload.len(), 65536);
@@ -391,8 +319,7 @@ mod tests {
         data.extend_from_slice(&bad_encoded);
         data.extend_from_slice(&good_encoded);
 
-        let mut parser = PacketParser::new();
-        parser.add_data(&data);
+        let mut parser = PacketParser::new(&data);
 
         // First parse should fail with CRC error
         let result1 = parser.parse_next();

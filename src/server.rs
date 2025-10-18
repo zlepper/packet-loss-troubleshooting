@@ -211,7 +211,7 @@ async fn handle_request(
         .and_then(|s| s.parse::<usize>().ok());
 
     // Read body chunk-by-chunk with timeout to handle Content-Length > actual body
-    let mut body_bytes = Vec::new();
+    let mut body_bytes = Vec::with_capacity(content_length.unwrap_or(102400));
     let mut body = req.into_body();
     let mut timed_out = false;
 
@@ -250,8 +250,7 @@ async fn handle_request(
     let bytes_received = body.len();
 
     // Parse packets from body
-    let mut parser = PacketParser::new();
-    parser.add_data(&body);
+    let mut parser = PacketParser::new(&body);
 
     let mut packets_received = 0;
     let mut corrupted = 0;
