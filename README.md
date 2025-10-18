@@ -62,6 +62,7 @@ cargo run -- client \
 - `--packet-payload-size` - Payload size in bytes (default: 1024)
 - `--max-request-size` - Optional limit on HTTP request body size
 - `--delay-ms` - Optional delay between requests in milliseconds
+- `--target-ip` - Override DNS resolution to connect to a specific IP address (useful for testing specific Cloudflare edge servers)
 
 #### Simulation Flags (Testing)
 
@@ -118,6 +119,24 @@ To test Cloudflare packet delivery:
    - Latency variations
 
 The server output will show exactly which packets were received, making it easy to identify patterns in packet loss across different Cloudflare data centers.
+
+### Testing Specific Cloudflare Edge Servers
+
+To test a specific Cloudflare edge server IP:
+
+```bash
+# First, find Cloudflare IPs for your domain
+dig your-domain.com
+
+# Test a specific IP while keeping the domain in the Host header
+cargo run -- client \
+  --url https://your-domain.com/endpoint \
+  --target-ip 104.16.123.45 \
+  --threads 4 \
+  --requests-per-thread 100
+```
+
+This connects directly to the specified IP address while maintaining the correct Host header, allowing you to isolate issues to specific data centers.
 
 ## Building
 

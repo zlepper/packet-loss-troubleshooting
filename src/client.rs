@@ -16,6 +16,7 @@ pub struct ClientConfig {
     pub simulate_corrupt_percent: Option<f64>,
     pub simulate_duplicate_percent: Option<f64>,
     pub simulate_truncate_percent: Option<f64>,
+    pub target_ip: Option<String>,
 }
 
 pub struct Client {
@@ -41,6 +42,9 @@ impl Client {
         }
         if let Some(delay) = config.delay_ms {
             println!("  Delay between requests: {}ms", delay);
+        }
+        if let Some(ref ip) = config.target_ip {
+            println!("  Target IP override: {}", ip);
         }
 
         // Print simulation settings if any are enabled
@@ -97,6 +101,7 @@ impl Client {
                 simulate_corrupt_percent: self.config.simulate_corrupt_percent,
                 simulate_duplicate_percent: self.config.simulate_duplicate_percent,
                 simulate_truncate_percent: self.config.simulate_truncate_percent,
+                target_ip: self.config.target_ip.clone(),
             };
 
             let stream_id = self.stream_id;
@@ -145,9 +150,25 @@ async fn run_client_thread(
         start_sequence + packets_per_thread - 1
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?;
+    // Build HTTP client with optional DNS override
+    let mut client_builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30));
+
+    if let Some(ref target_ip) = config.target_ip {
+        // Parse the URL to get domain and port
+        let url = reqwest::Url::parse(&config.url)?;
+        let domain = url.host_str()
+            .ok_or_else(|| "Invalid URL: no host")?;
+        let port = url.port_or_known_default()
+            .ok_or_else(|| "Invalid URL: no port")?;
+
+        // Parse the target IP and create SocketAddr
+        let addr: std::net::SocketAddr = format!("{}:{}", target_ip, port).parse()?;
+
+        client_builder = client_builder.resolve(domain, addr);
+    }
+
+    let client = client_builder.build()?;
 
     let mut current_sequence = start_sequence as u64;
 

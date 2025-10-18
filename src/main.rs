@@ -66,6 +66,10 @@ enum Commands {
         /// Simulate truncated packets (0-100 percent)
         #[arg(long)]
         simulate_truncate_percent: Option<f64>,
+
+        /// Override DNS resolution to connect to a specific IP address
+        #[arg(long)]
+        target_ip: Option<String>,
     },
 }
 
@@ -90,6 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             simulate_corrupt_percent,
             simulate_duplicate_percent,
             simulate_truncate_percent,
+            target_ip,
         } => {
             let config = client::ClientConfig {
                 url,
@@ -103,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 simulate_corrupt_percent,
                 simulate_duplicate_percent,
                 simulate_truncate_percent,
+                target_ip,
             };
 
             let client = client::Client::new(config);
