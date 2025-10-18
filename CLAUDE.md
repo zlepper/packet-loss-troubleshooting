@@ -21,12 +21,20 @@ cargo test
 # Run server (receives and analyzes packets)
 cargo run -- server --port 8080
 
-# Run client (sends test packets)
+# Run client (sends test packets) - using packets-per-request
 cargo run -- client \
   --url http://localhost:8080 \
   --threads 4 \
   --requests-per-thread 100 \
   --packets-per-request 10 \
+  --packet-payload-size 1024
+
+# Run client - using target-request-size (auto-calculates packets needed for ~10 MB requests)
+cargo run -- client \
+  --url http://localhost:8080 \
+  --threads 4 \
+  --requests-per-thread 100 \
+  --target-request-size 10485760 \
   --packet-payload-size 1024
 
 # Test specific Cloudflare edge server IP
@@ -99,6 +107,9 @@ cargo run -- client \
 - Server responds with JSON containing `RequestStats` (packets_received, packets_expected, packets_missing, packets_corrupted)
 - Client uses rustls for HTTPS (no native-tls dependency)
 - The `detect_sequence_gaps()` function in src/server.rs detects missing packets by analyzing sequence ID ranges
+- Client supports two mutually exclusive ways to control request size:
+  - `--packets-per-request N`: Explicitly specify number of packets per request
+  - `--target-request-size BYTES`: Automatically calculates packets needed to reach target size (accounting for 56-byte packet overhead)
 
 ## Testing Strategy
 

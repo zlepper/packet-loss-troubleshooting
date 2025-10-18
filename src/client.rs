@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::analysis::ClientAnalyzer;
 use crate::models::RequestStats;
-use crate::packet::Packet;
+use crate::packet::{Packet, HEADER_SIZE, FOOTER_SIZE};
 
 // Constants for pseudo-random number generation
 const HASH_PRIME_1: u64 = 2654435761;
@@ -165,7 +165,8 @@ pub struct ClientConfig {
     pub url: String,
     pub threads: usize,
     pub requests_per_thread: usize,
-    pub packets_per_request: usize,
+    pub packets_per_request: Option<usize>,
+    pub target_request_size: Option<usize>,
     pub packet_payload_size: usize,
     pub max_request_size: Option<usize>,
     pub delay_ms: Option<u64>,
@@ -191,14 +192,37 @@ impl Client {
         let stream_id = Uuid::new_v4();
         let analyzer = ClientAnalyzer::new(config.threads);
 
-        println!("Client configuration:");
-        println!("  Stream ID: {}", stream_id);
-        println!("  Target URL: {}", config.url);
-        println!("  Print datacenter info: {}", config.print_colo);
-        println!("  Threads: {}", config.threads);
-        println!("  Requests per thread: {}", config.requests_per_thread);
-        println!("  Packets per request: {}", config.packets_per_request);
-        println!("  Packet payload size: {} bytes", config.packet_payload_size);
+        // Calculate packets_per_request from target_request_size if provided
+        let packets_per_request = if let Some(target_size) = config.target_request_size {
+            let packet_size = HEADER_SIZE + config.packet_payload_size + FOOTER_SIZE;
+            let calculated = (target_size + packet_size - 1) / packet_size; // Round up
+            let calculated = calculated.max(1); // At least 1 packet
+            println!("Client configuration:");
+            println!("  Stream ID: {}", stream_id);
+            println!("  Target URL: {}", config.url);
+            println!("  Print datacenter info: {}", config.print_colo);
+            println!("  Threads: {}", config.threads);
+            println!("  Requests per thread: {}", config.requests_per_thread);
+            println!("  Target request size: {} bytes ({:.2} MB)", target_size, target_size as f64 / 1_048_576.0);
+            println!("  Packet payload size: {} bytes", config.packet_payload_size);
+            println!("  Calculated packets per request: {} (actual size: {} bytes, {:.2} MB)",
+                calculated,
+                calculated * packet_size,
+                (calculated * packet_size) as f64 / 1_048_576.0
+            );
+            calculated
+        } else {
+            let packets = config.packets_per_request.unwrap_or(10); // Default to 10 if not specified
+            println!("Client configuration:");
+            println!("  Stream ID: {}", stream_id);
+            println!("  Target URL: {}", config.url);
+            println!("  Print datacenter info: {}", config.print_colo);
+            println!("  Threads: {}", config.threads);
+            println!("  Requests per thread: {}", config.requests_per_thread);
+            println!("  Packets per request: {}", packets);
+            println!("  Packet payload size: {} bytes", config.packet_payload_size);
+            packets
+        };
         if let Some(max_size) = config.max_request_size {
             println!("  Max request size: {} bytes", max_size);
         }
@@ -257,9 +281,12 @@ impl Client {
             }
         }
 
-        let total_packets = config.threads * config.requests_per_thread * config.packets_per_request;
+        let total_packets = config.threads * config.requests_per_thread * packets_per_request;
         println!("  Total packets to send: {}", total_packets);
         println!();
+
+        // Store the calculated packets_per_request back in config
+        config.packets_per_request = Some(packets_per_request);
 
         Self {
             config,
@@ -288,9 +315,10 @@ impl Client {
             println!("========================================\n");
         }
 
+        let packets_per_request = self.config.packets_per_request.expect("packets_per_request should be set by Client::new");
         let total_packets = self.config.threads
             * self.config.requests_per_thread
-            * self.config.packets_per_request;
+            * packets_per_request;
 
         println!("Starting client with {} threads...\n", self.config.threads);
 
@@ -335,7 +363,8 @@ async fn run_client_thread(
     analyzer: ClientAnalyzer,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Calculate sequence ID range for this thread
-    let packets_per_thread = config.requests_per_thread * config.packets_per_request;
+    let packets_per_request = config.packets_per_request.expect("packets_per_request should be set by Client::new");
+    let packets_per_thread = config.requests_per_thread * packets_per_request;
     let start_sequence = thread_id * packets_per_thread;
 
     println!("Thread {} starting (sequences {} to {})",
@@ -355,7 +384,7 @@ async fn run_client_thread(
         let mut request_body = Vec::new();
         let mut packets_in_request = 0;
 
-        for _ in 0..config.packets_per_request {
+        for _ in 0..packets_per_request {
             let encoded = create_packet_with_simulation(
                 stream_id,
                 current_sequence,
@@ -481,7 +510,7 @@ async fn run_client_thread(
             Err(e) => {
                 analyzer.record_request(thread_id, false, duration_ms, 0, 0);
                 eprintln!(
-                    "Thread {} request {} failed with error: {}",
+                    "Thread {} request {} failed with error: {:?}",
                     thread_id, request_num, e
                 );
             }
@@ -542,7 +571,8 @@ mod tests {
             url: "http://localhost:8080".to_string(),
             threads: 1,
             requests_per_thread: 1,
-            packets_per_request: 1,
+            packets_per_request: Some(1),
+            target_request_size: None,
             packet_payload_size: 64,
             max_request_size: None,
             delay_ms: None,
@@ -571,7 +601,8 @@ mod tests {
             url: "http://localhost:8080".to_string(),
             threads: 1,
             requests_per_thread: 1,
-            packets_per_request: 1,
+            packets_per_request: Some(1),
+            target_request_size: None,
             packet_payload_size: 64,
             max_request_size: None,
             delay_ms: None,
@@ -600,7 +631,8 @@ mod tests {
             url: "http://localhost:8080".to_string(),
             threads: 1,
             requests_per_thread: 1,
-            packets_per_request: 1,
+            packets_per_request: Some(1),
+            target_request_size: None,
             packet_payload_size: 64,
             max_request_size: None,
             delay_ms: None,
@@ -629,7 +661,8 @@ mod tests {
             url: "http://localhost:8080".to_string(),
             threads: 1,
             requests_per_thread: 1,
-            packets_per_request: 1,
+            packets_per_request: Some(1),
+            target_request_size: None,
             packet_payload_size: 64,
             max_request_size: None,
             delay_ms: None,
@@ -666,7 +699,8 @@ mod tests {
             url: "http://localhost:8080".to_string(),
             threads: 1,
             requests_per_thread: 1,
-            packets_per_request: 1,
+            packets_per_request: Some(1),
+            target_request_size: None,
             packet_payload_size: 256,
             max_request_size: None,
             delay_ms: None,

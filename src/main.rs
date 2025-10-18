@@ -38,8 +38,12 @@ enum Commands {
         requests_per_thread: usize,
 
         /// Number of packets to include in each HTTP request
-        #[arg(short, long, default_value = "10")]
-        packets_per_request: usize,
+        #[arg(short, long, conflicts_with = "target_request_size")]
+        packets_per_request: Option<usize>,
+
+        /// Target size for each HTTP request in bytes (automatically calculates packets needed)
+        #[arg(long, conflicts_with = "packets_per_request")]
+        target_request_size: Option<usize>,
 
         /// Size of payload in each packet (bytes)
         #[arg(long, default_value = "1024")]
@@ -101,6 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             threads,
             requests_per_thread,
             packets_per_request,
+            target_request_size,
             packet_payload_size,
             max_request_size,
             delay_ms,
@@ -118,6 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 threads,
                 requests_per_thread,
                 packets_per_request,
+                target_request_size,
                 packet_payload_size,
                 max_request_size,
                 delay_ms,
