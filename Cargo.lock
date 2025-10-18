@@ -156,6 +156,8 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]

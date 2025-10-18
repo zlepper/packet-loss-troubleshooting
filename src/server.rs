@@ -9,9 +9,18 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
+use serde::Serialize;
 
 use crate::analysis::ServerAnalyzer;
 use crate::packet::{PacketParser, ParseError};
+
+#[derive(Serialize)]
+struct RequestStats {
+    packets_received: usize,
+    packets_expected: usize,
+    packets_missing: usize,
+    packets_corrupted: usize,
+}
 
 pub struct Server {
     port: u16,
@@ -92,6 +101,7 @@ async fn handle_request(
 
     let mut packets_received = 0;
     let mut corrupted = 0;
+    let mut sequence_ids = Vec::new();
 
     let mut stream_id = None;
 
@@ -101,6 +111,7 @@ async fn handle_request(
                 if stream_id.is_none() {
                     stream_id = Some(packet.stream_id);
                 }
+                sequence_ids.push(packet.sequence_id);
                 packets_received += 1;
                 analyzer.add_packet(&packet);
             }
@@ -131,24 +142,59 @@ async fn handle_request(
         }
     }
 
+    // Check for gaps in sequence IDs
+    let mut packets_expected = packets_received;
+    let mut gaps_detected = 0;
+
+    if !sequence_ids.is_empty() {
+        sequence_ids.sort();
+        let min_seq = *sequence_ids.first().unwrap();
+        let max_seq = *sequence_ids.last().unwrap();
+        packets_expected = (max_seq - min_seq + 1) as usize;
+        gaps_detected = packets_expected - packets_received;
+    }
+
     // Print a summary of what was received in this request
     if packets_received > 0 || corrupted > 0 {
+        let gap_msg = if gaps_detected > 0 {
+            format!(", {} missing", gaps_detected)
+        } else {
+            String::new()
+        };
+        let corrupt_msg = if corrupted > 0 {
+            format!(", {} corrupted", corrupted)
+        } else {
+            String::new()
+        };
+
         println!(
-            "Request: {} packets received{}, stream={}",
+            "Request: {} packets received{}{}, stream={}",
             packets_received,
-            if corrupted > 0 { format!(", {} corrupted", corrupted) } else { String::new() },
+            gap_msg,
+            corrupt_msg,
             stream_id.map(|id| id.to_string()).unwrap_or_else(|| "unknown".to_string())
         );
     }
 
-    let response_msg = format!(
-        "OK: Received {} packets, {} corrupted\n",
-        packets_received, corrupted
-    );
+    let stats = RequestStats {
+        packets_received,
+        packets_expected,
+        packets_missing: gaps_detected,
+        packets_corrupted: corrupted,
+    };
+
+    let response_json = serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string());
+
+    let status = if corrupted > 0 || gaps_detected > 0 {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
 
     Ok(Response::builder()
-        .status(StatusCode::OK)
-        .body(Full::new(Bytes::from(response_msg)))
+        .status(status)
+        .header("Content-Type", "application/json")
+        .body(Full::new(Bytes::from(response_json)))
         .unwrap())
 }
 

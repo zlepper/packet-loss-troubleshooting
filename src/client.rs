@@ -1,9 +1,18 @@
 use std::time::{Duration, Instant};
 use std::net::IpAddr;
 use uuid::Uuid;
+use serde::Deserialize;
 
 use crate::analysis::ClientAnalyzer;
 use crate::packet::Packet;
+
+#[derive(Deserialize)]
+struct RequestStats {
+    packets_received: usize,
+    packets_expected: usize,
+    packets_missing: usize,
+    packets_corrupted: usize,
+}
 
 /// Parse the local-ip-ranges.csv file and extract IPs for a given region
 fn get_cloudflare_ips_for_region(region: &str) -> Result<Vec<IpAddr>, Box<dyn std::error::Error + Send + Sync>> {
@@ -360,31 +369,77 @@ async fn run_client_thread(
         match result {
             Ok(response) => {
                 let status = response.status();
-                if status.is_success() {
-                    analyzer.record_request(
-                        thread_id,
-                        true,
-                        duration_ms,
-                        packets_in_request,
-                        request_body.len(),
-                    );
 
-                    if (request_num + 1) % 10 == 0 || request_num == 0 {
-                        println!(
-                            "Thread {} progress: {}/{} requests ({} packets, {:.2}ms)",
-                            thread_id,
-                            request_num + 1,
-                            config.requests_per_thread,
-                            packets_in_request,
-                            duration_ms
+                // Try to parse response body
+                let body_result = response.text().await;
+
+                match body_result {
+                    Ok(body) => {
+                        // Parse server stats from JSON
+                        let stats: Result<RequestStats, _> = serde_json::from_str(&body);
+
+                        let (server_received, server_expected, server_missing, server_corrupted) = match stats {
+                            Ok(s) => (s.packets_received, s.packets_expected, s.packets_missing, s.packets_corrupted),
+                            Err(_) => {
+                                eprintln!(
+                                    "Thread {} request {}: Failed to parse server response",
+                                    thread_id, request_num
+                                );
+                                (0, 0, 0, 0)
+                            }
+                        };
+
+                        if status.is_success() {
+                            analyzer.record_request(
+                                thread_id,
+                                true,
+                                duration_ms,
+                                packets_in_request,
+                                request_body.len(),
+                            );
+
+                            if (request_num + 1) % 10 == 0 || request_num == 0 {
+                                println!(
+                                    "Thread {} progress: {}/{} requests ({} packets, {:.2}ms)",
+                                    thread_id,
+                                    request_num + 1,
+                                    config.requests_per_thread,
+                                    packets_in_request,
+                                    duration_ms
+                                );
+                            }
+                        } else if status == reqwest::StatusCode::BAD_REQUEST {
+                            // Server detected issues
+                            analyzer.record_request(thread_id, false, duration_ms, 0, 0);
+
+                            let mut issues = Vec::new();
+                            if server_missing > 0 {
+                                issues.push(format!("{} missing", server_missing));
+                            }
+                            if server_corrupted > 0 {
+                                issues.push(format!("{} corrupted", server_corrupted));
+                            }
+
+                            eprintln!(
+                                "Thread {} request {}: Server detected issues! Sent {} packets, server received {}/{}{}",
+                                thread_id, request_num, packets_in_request, server_received, server_expected,
+                                if issues.is_empty() { String::new() } else { format!(" ({})", issues.join(", ")) }
+                            );
+                        } else {
+                            analyzer.record_request(thread_id, false, duration_ms, 0, 0);
+                            eprintln!(
+                                "Thread {} request {} failed with status: {}",
+                                thread_id, request_num, status
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        analyzer.record_request(thread_id, false, duration_ms, 0, 0);
+                        eprintln!(
+                            "Thread {} request {}: Failed to read response body: {}",
+                            thread_id, request_num, e
                         );
                     }
-                } else {
-                    analyzer.record_request(thread_id, false, duration_ms, 0, 0);
-                    eprintln!(
-                        "Thread {} request {} failed with status: {}",
-                        thread_id, request_num, status
-                    );
                 }
             }
             Err(e) => {
