@@ -1,8 +1,50 @@
 use std::time::{Duration, Instant};
+use std::net::IpAddr;
 use uuid::Uuid;
 
 use crate::analysis::ClientAnalyzer;
 use crate::packet::Packet;
+
+/// Parse the local-ip-ranges.csv file and extract IPs for a given region
+fn get_cloudflare_ips_for_region(region: &str) -> Result<Vec<IpAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    let csv_path = "local-ip-ranges.csv";
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .from_path(csv_path)?;
+
+    let mut ips = Vec::new();
+    let region_lower = region.to_lowercase();
+
+    for result in reader.records() {
+        let record = result?;
+        if record.len() < 4 {
+            continue;
+        }
+
+        let cidr = &record[0];
+        let country = &record[1];
+        let region_code = &record[2];
+        let city = &record[3];
+
+        // Match against region code, city name, or country code (case-insensitive)
+        let matches = region_code.to_lowercase().contains(&region_lower)
+            || city.to_lowercase().contains(&region_lower)
+            || country.to_lowercase().contains(&region_lower);
+
+        if matches {
+            // Parse CIDR and get the network address (first IP in the range)
+            if let Ok(network) = cidr.parse::<ipnet::IpNet>() {
+                ips.push(network.network());
+            }
+        }
+    }
+
+    if ips.is_empty() {
+        return Err(format!("No Cloudflare IPs found for region: {}", region).into());
+    }
+
+    Ok(ips)
+}
 
 pub struct ClientConfig {
     pub url: String,
@@ -17,6 +59,8 @@ pub struct ClientConfig {
     pub simulate_duplicate_percent: Option<f64>,
     pub simulate_truncate_percent: Option<f64>,
     pub target_ip: Option<String>,
+    pub cloudflare_region: Option<String>,
+    pub cloudflare_ips: Option<Vec<IpAddr>>, // Cached IPs for the region
 }
 
 pub struct Client {
@@ -26,7 +70,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(config: ClientConfig) -> Self {
+    pub fn new(mut config: ClientConfig) -> Self {
         let stream_id = Uuid::new_v4();
         let analyzer = ClientAnalyzer::new(config.threads);
 
@@ -45,6 +89,30 @@ impl Client {
         }
         if let Some(ref ip) = config.target_ip {
             println!("  Target IP override: {}", ip);
+        }
+        if let Some(ref region) = config.cloudflare_region {
+            println!("  Loading Cloudflare IPs for region '{}'...", region);
+            match get_cloudflare_ips_for_region(region) {
+                Ok(ips) => {
+                    println!("  Cloudflare region: {} ({} IPs found)", region, ips.len());
+                    if ips.len() <= 10 {
+                        for ip in &ips {
+                            println!("    - {}", ip);
+                        }
+                    } else {
+                        println!("    First 10 IPs:");
+                        for ip in ips.iter().take(10) {
+                            println!("    - {}", ip);
+                        }
+                        println!("    ... and {} more", ips.len() - 10);
+                    }
+                    config.cloudflare_ips = Some(ips); // Cache the IPs
+                }
+                Err(e) => {
+                    eprintln!("Error loading Cloudflare IPs for region '{}': {}", region, e);
+                    eprintln!("Continuing without region-specific targeting.");
+                }
+            }
         }
 
         // Print simulation settings if any are enabled
@@ -102,6 +170,8 @@ impl Client {
                 simulate_duplicate_percent: self.config.simulate_duplicate_percent,
                 simulate_truncate_percent: self.config.simulate_truncate_percent,
                 target_ip: self.config.target_ip.clone(),
+                cloudflare_region: self.config.cloudflare_region.clone(),
+                cloudflare_ips: self.config.cloudflare_ips.clone(),
             };
 
             let stream_id = self.stream_id;
@@ -166,6 +236,21 @@ async fn run_client_thread(
         let addr: std::net::SocketAddr = format!("{}:{}", target_ip, port).parse()?;
 
         client_builder = client_builder.resolve(domain, addr);
+    } else if let Some(ref ips) = config.cloudflare_ips {
+        // Use cached Cloudflare IPs from the region
+        let url = reqwest::Url::parse(&config.url)?;
+        let domain = url.host_str()
+            .ok_or_else(|| "Invalid URL: no host")?;
+        let port = url.port_or_known_default()
+            .ok_or_else(|| "Invalid URL: no port")?;
+
+        // Convert IPs to SocketAddrs
+        let addrs: Vec<std::net::SocketAddr> = ips
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, port))
+            .collect();
+
+        client_builder = client_builder.resolve_to_addrs(domain, &addrs);
     }
 
     let client = client_builder.build()?;

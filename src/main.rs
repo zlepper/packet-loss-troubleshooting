@@ -70,6 +70,10 @@ enum Commands {
         /// Override DNS resolution to connect to a specific IP address
         #[arg(long)]
         target_ip: Option<String>,
+
+        /// Use Cloudflare region from local-ip-ranges.csv (e.g., "Portland", "Amsterdam", "US-OR")
+        #[arg(long, conflicts_with = "target_ip")]
+        cloudflare_region: Option<String>,
     },
 }
 
@@ -95,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             simulate_duplicate_percent,
             simulate_truncate_percent,
             target_ip,
+            cloudflare_region,
         } => {
             let config = client::ClientConfig {
                 url,
@@ -109,6 +114,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 simulate_duplicate_percent,
                 simulate_truncate_percent,
                 target_ip,
+                cloudflare_region,
+                cloudflare_ips: None, // Will be populated by Client::new if region is specified
             };
 
             let client = client::Client::new(config);
