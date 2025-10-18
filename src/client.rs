@@ -54,6 +54,7 @@ pub struct ClientConfig {
     pub packet_payload_size: usize,
     pub max_request_size: Option<usize>,
     pub delay_ms: Option<u64>,
+    pub timeout_secs: Option<u64>,
     pub simulate_drop_percent: Option<f64>,
     pub simulate_corrupt_percent: Option<f64>,
     pub simulate_duplicate_percent: Option<f64>,
@@ -86,6 +87,9 @@ impl Client {
         }
         if let Some(delay) = config.delay_ms {
             println!("  Delay between requests: {}ms", delay);
+        }
+        if let Some(timeout) = config.timeout_secs {
+            println!("  Request timeout: {}s", timeout);
         }
         if let Some(ref ip) = config.target_ip {
             println!("  Target IP override: {}", ip);
@@ -165,6 +169,7 @@ impl Client {
                 packet_payload_size: self.config.packet_payload_size,
                 max_request_size: self.config.max_request_size,
                 delay_ms: self.config.delay_ms,
+                timeout_secs: self.config.timeout_secs,
                 simulate_drop_percent: self.config.simulate_drop_percent,
                 simulate_corrupt_percent: self.config.simulate_corrupt_percent,
                 simulate_duplicate_percent: self.config.simulate_duplicate_percent,
@@ -221,8 +226,9 @@ async fn run_client_thread(
     );
 
     // Build HTTP client with optional DNS override
+    let timeout = Duration::from_secs(config.timeout_secs.unwrap_or(30));
     let mut client_builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30));
+        .timeout(timeout);
 
     if let Some(ref target_ip) = config.target_ip {
         // Parse the URL to get domain and port

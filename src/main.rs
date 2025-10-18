@@ -51,6 +51,10 @@ enum Commands {
         #[arg(short, long)]
         delay_ms: Option<u64>,
 
+        /// Request timeout in seconds (default: 30)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+
         /// Simulate packet drops (0-100 percent)
         #[arg(long)]
         simulate_drop_percent: Option<f64>,
@@ -94,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             packet_payload_size,
             max_request_size,
             delay_ms,
+            timeout_secs,
             simulate_drop_percent,
             simulate_corrupt_percent,
             simulate_duplicate_percent,
@@ -109,6 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 packet_payload_size,
                 max_request_size,
                 delay_ms,
+                timeout_secs,
                 simulate_drop_percent,
                 simulate_corrupt_percent,
                 simulate_duplicate_percent,
