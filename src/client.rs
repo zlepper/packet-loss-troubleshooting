@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 use std::net::IpAddr;
 use uuid::Uuid;
-use serde::Deserialize;
 
 use crate::analysis::ClientAnalyzer;
+use crate::models::RequestStats;
 use crate::packet::Packet;
 
 // Constants for pseudo-random number generation
@@ -99,14 +99,6 @@ fn create_packet_with_simulation(
     }
 
     Some(encoded)
-}
-
-#[derive(Deserialize)]
-struct RequestStats {
-    packets_received: usize,
-    packets_expected: usize,
-    packets_missing: usize,
-    packets_corrupted: usize,
 }
 
 /// Fetch Cloudflare's /cdn-cgi/trace endpoint to get datacenter information

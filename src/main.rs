@@ -1,5 +1,6 @@
 mod analysis;
 mod client;
+mod models;
 mod packet;
 mod server;
 

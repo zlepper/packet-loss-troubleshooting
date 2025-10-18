@@ -9,18 +9,10 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use serde::Serialize;
 
 use crate::analysis::ServerAnalyzer;
+use crate::models::RequestStats;
 use crate::packet::{PacketParser, ParseError};
-
-#[derive(Serialize)]
-struct RequestStats {
-    packets_received: usize,
-    packets_expected: usize,
-    packets_missing: usize,
-    packets_corrupted: usize,
-}
 
 pub struct Server {
     port: u16,
@@ -159,28 +151,6 @@ async fn handle_request(
 
     // Check for gaps in sequence IDs
     let (packets_expected, gaps_detected) = detect_sequence_gaps(&sequence_ids, packets_received);
-
-    // Print a summary of what was received in this request
-    if packets_received > 0 || corrupted > 0 {
-        let gap_msg = if gaps_detected > 0 {
-            format!(", {} missing", gaps_detected)
-        } else {
-            String::new()
-        };
-        let corrupt_msg = if corrupted > 0 {
-            format!(", {} corrupted", corrupted)
-        } else {
-            String::new()
-        };
-
-        println!(
-            "Request: {} packets received{}{}, stream={}",
-            packets_received,
-            gap_msg,
-            corrupt_msg,
-            stream_id.map(|id| id.to_string()).unwrap_or_else(|| "unknown".to_string())
-        );
-    }
 
     let stats = RequestStats {
         packets_received,
