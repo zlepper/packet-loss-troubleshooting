@@ -7,4 +7,6 @@ pub struct RequestStats {
     pub packets_expected: usize,
     pub packets_missing: usize,
     pub packets_corrupted: usize,
+    pub bytes_expected: Option<usize>, // From Content-Length header
+    pub bytes_received: usize,         // Actual body size received
 }

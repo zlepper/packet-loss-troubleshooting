@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -107,8 +108,51 @@ async fn handle_request(
             .unwrap());
     }
 
-    // Read the entire body
-    let body = req.collect().await?.to_bytes();
+    // Extract Content-Length header before consuming the body
+    let content_length = req
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok());
+
+    // Read body chunk-by-chunk with timeout to handle Content-Length > actual body
+    let mut body_bytes = Vec::new();
+    let mut body = req.into_body();
+    let mut timed_out = false;
+
+    loop {
+        // Timeout on each frame read - if no data comes for 2 seconds, assume we're done
+        let frame_result = tokio::time::timeout(
+            Duration::from_secs(2),
+            body.frame()
+        ).await;
+
+        match frame_result {
+            Ok(Some(Ok(frame))) => {
+                // Got a frame, extract data if it's a data frame
+                if let Ok(data) = frame.into_data() {
+                    body_bytes.extend_from_slice(&data);
+                }
+            }
+            Ok(Some(Err(e))) => {
+                eprintln!("ERROR: Failed to read body frame: {:?}", e);
+                break;
+            }
+            Ok(None) => {
+                // No more frames - body complete
+                break;
+            }
+            Err(_) => {
+                // Timeout waiting for next frame
+                eprintln!("WARNING: Timeout waiting for body data - Content-Length likely exceeds actual body");
+                timed_out = true;
+                break;
+            }
+        }
+    }
+
+    let body = Bytes::from(body_bytes);
+    let bytes_received = body.len();
 
     // Parse packets from body
     let mut parser = PacketParser::new();
@@ -152,16 +196,34 @@ async fn handle_request(
     // Check for gaps in sequence IDs
     let (packets_expected, gaps_detected) = detect_sequence_gaps(&sequence_ids, packets_received);
 
+    // Compare Content-Length header vs actual bytes received
+    // This detects truncated/incomplete request bodies
+    let bytes_mismatch = if let Some(expected) = content_length {
+        if expected != bytes_received {
+            eprintln!(
+                "ERROR: Content-Length ({}) != bytes received ({}) - truncated request body!",
+                expected, bytes_received
+            );
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
     let stats = RequestStats {
         packets_received,
         packets_expected,
         packets_missing: gaps_detected,
         packets_corrupted: corrupted,
+        bytes_expected: content_length,
+        bytes_received,
     };
 
     let response_json = serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string());
 
-    let status = if corrupted > 0 || gaps_detected > 0 {
+    let status = if corrupted > 0 || gaps_detected > 0 || bytes_mismatch || timed_out {
         StatusCode::BAD_REQUEST
     } else {
         StatusCode::OK

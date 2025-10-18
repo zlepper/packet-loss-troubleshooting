@@ -380,6 +380,10 @@ async fn run_client_thread(
     for request_num in 0..config.requests_per_thread {
         let start_time = Instant::now();
 
+        // Calculate expected body size WITHOUT simulations (for Content-Length header)
+        let full_packet_size = HEADER_SIZE + config.packet_payload_size + FOOTER_SIZE;
+        let expected_body_size = packets_per_request * full_packet_size;
+
         // Build request body with multiple packets
         let mut request_body = Vec::new();
         let mut packets_in_request = 0;
@@ -420,10 +424,12 @@ async fn run_client_thread(
             }
         }
 
-        // Send request
+        // Send request with Content-Length set to expected size (pre-simulation)
+        // This creates an intentionally invalid request when simulations drop packets
         let result = client
             .post(&config.url)
             .header("Content-Type", "application/octet-stream")
+            .header("Content-Length", expected_body_size.to_string())
             .body(request_body.clone())
             .send()
             .await;
@@ -444,7 +450,7 @@ async fn run_client_thread(
                         let stats: Result<RequestStats, _> = serde_json::from_str(&body);
 
                         let (server_received, server_expected, server_missing, server_corrupted) = match stats {
-                            Ok(s) => (s.packets_received, s.packets_expected, s.packets_missing, s.packets_corrupted),
+                            Ok(ref s) => (s.packets_received, s.packets_expected, s.packets_missing, s.packets_corrupted),
                             Err(_) => {
                                 eprintln!(
                                     "Thread {} request {}: Failed to parse server response",
@@ -483,6 +489,18 @@ async fn run_client_thread(
                             }
                             if server_corrupted > 0 {
                                 issues.push(format!("{} corrupted", server_corrupted));
+                            }
+
+                            // Check for byte mismatch from stats
+                            if let Ok(ref s) = stats {
+                                if let Some(expected) = s.bytes_expected {
+                                    if expected != s.bytes_received {
+                                        issues.push(format!(
+                                            "byte mismatch: expected {} bytes, received {}",
+                                            expected, s.bytes_received
+                                        ));
+                                    }
+                                }
                             }
 
                             eprintln!(
