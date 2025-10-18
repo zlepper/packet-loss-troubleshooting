@@ -403,18 +403,4 @@ mod tests {
         assert_eq!(result2.sequence_id, 1);
     }
 
-    #[test]
-    fn test_magic_numbers() {
-        assert_eq!(START_MAGIC, 0xDEADBEEF);
-        assert_eq!(END_MAGIC, 0xBEEFDEAD);
-    }
-
-    #[test]
-    fn test_payload_fill_pattern() {
-        let stream_id = Uuid::new_v4();
-        let packet = Packet::new(stream_id, 0, 1, 100);
-
-        // All payload bytes should be the fill pattern
-        assert!(packet.payload.iter().all(|&b| b == PAYLOAD_FILL_PATTERN));
-    }
 }

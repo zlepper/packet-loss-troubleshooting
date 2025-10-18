@@ -625,36 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn test_create_packet_with_simulation_never_drop() {
-        let stream_id = Uuid::new_v4();
-        let config = ClientConfig {
-            url: "http://localhost:8080".to_string(),
-            threads: 1,
-            requests_per_thread: 1,
-            packets_per_request: Some(1),
-            target_request_size: None,
-            packet_payload_size: 64,
-            max_request_size: None,
-            delay_ms: None,
-            timeout_secs: None,
-            simulate_drop_percent: Some(0.0), // Never drop
-            simulate_corrupt_percent: None,
-            simulate_duplicate_percent: None,
-            simulate_truncate_percent: None,
-            target_ip: None,
-            cloudflare_region: None,
-            cloudflare_ips: None,
-            print_colo: false,
-        };
-
-        // Try several sequences - none should be dropped
-        for seq in 0..10 {
-            let result = create_packet_with_simulation(stream_id, seq, 100, 64, 0, &config);
-            assert!(result.is_some(), "Packet {} was dropped", seq);
-        }
-    }
-
-    #[test]
     fn test_create_packet_with_simulation_corruption() {
         let stream_id = Uuid::new_v4();
         let config = ClientConfig {

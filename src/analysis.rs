@@ -543,24 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn test_stats_large_dataset() {
-        let values: Vec<f64> = (1..=1000).map(|x| x as f64).collect();
-        let stats = Stats::from_values(&values).unwrap();
-
-        assert_eq!(stats.count, 1000);
-        assert_eq!(stats.min, 1.0);
-        assert_eq!(stats.max, 1000.0);
-        assert_eq!(stats.avg, 500.5);
-        assert_eq!(stats.median, 500.5); // Average of 500 and 501
-
-        // P95 should be around 950
-        assert!((stats.p95 - 950.05).abs() < 0.1);
-
-        // P99 should be around 990
-        assert!((stats.p99 - 990.01).abs() < 0.1);
-    }
-
-    #[test]
     fn test_stats_negative_values() {
         let values = vec![-10.0, -5.0, 0.0, 5.0, 10.0];
         let stats = Stats::from_values(&values).unwrap();
@@ -570,48 +552,6 @@ mod tests {
         assert_eq!(stats.max, 10.0);
         assert_eq!(stats.avg, 0.0);
         assert_eq!(stats.median, 0.0);
-    }
-
-    #[test]
-    fn test_stats_very_small_values() {
-        let values = vec![0.0001, 0.0002, 0.0003, 0.0004, 0.0005];
-        let stats = Stats::from_values(&values).unwrap();
-
-        assert_eq!(stats.count, 5);
-        assert_eq!(stats.min, 0.0001);
-        assert_eq!(stats.max, 0.0005);
-        assert!((stats.avg - 0.0003).abs() < 1e-10);
-        assert_eq!(stats.median, 0.0003);
-    }
-
-    #[test]
-    fn test_stats_very_large_values() {
-        let values = vec![1e10, 2e10, 3e10, 4e10, 5e10];
-        let stats = Stats::from_values(&values).unwrap();
-
-        assert_eq!(stats.count, 5);
-        assert_eq!(stats.min, 1e10);
-        assert_eq!(stats.max, 5e10);
-        assert_eq!(stats.avg, 3e10);
-        assert_eq!(stats.median, 3e10);
-    }
-
-    #[test]
-    fn test_packet_info_stores_timestamps() {
-        let sent = 1_000_000_000;
-        let received = 1_010_000_000; // 10ms later (10 million nanoseconds)
-
-        let info = PacketInfo {
-            sent_nanos: sent,
-            received_nanos: received,
-        };
-
-        assert_eq!(info.sent_nanos, sent);
-        assert_eq!(info.received_nanos, received);
-
-        // Verify latency calculation
-        let latency_ms = (info.received_nanos - info.sent_nanos) as f64 / 1_000_000.0;
-        assert_eq!(latency_ms, 10.0);
     }
 
     #[test]

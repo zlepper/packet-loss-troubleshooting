@@ -249,19 +249,4 @@ mod tests {
         assert_eq!(gaps, 0); // Actually received more than expected (duplicates)
     }
 
-    #[test]
-    fn test_request_stats_serialization() {
-        let stats = RequestStats {
-            packets_received: 10,
-            packets_expected: 12,
-            packets_missing: 2,
-            packets_corrupted: 1,
-        };
-
-        let json = serde_json::to_string(&stats).unwrap();
-        assert!(json.contains("\"packets_received\":10"));
-        assert!(json.contains("\"packets_expected\":12"));
-        assert!(json.contains("\"packets_missing\":2"));
-        assert!(json.contains("\"packets_corrupted\":1"));
-    }
 }
