@@ -18,8 +18,28 @@ cargo build --release
 # Run tests
 cargo test
 
-# Run server (receives and analyzes packets)
+# Run server (receives and analyzes packets) - HTTP mode
 cargo run -- server --port 8080
+
+# Run server - HTTPS mode with Let's Encrypt (defaults to staging, requires domain and email)
+cargo run -- server \
+  --https \
+  --domain your-domain.com \
+  --email your-email@example.com
+
+# Run server - HTTPS with custom certificate cache directory
+cargo run -- server \
+  --https \
+  --domain your-domain.com \
+  --email your-email@example.com \
+  --cert-cache-dir ./my-certs
+
+# Run server - HTTPS with Let's Encrypt PRODUCTION (use after testing with staging)
+cargo run -- server \
+  --https \
+  --domain your-domain.com \
+  --email your-email@example.com \
+  --acme-production
 
 # Run client (sends test packets) - using packets-per-request
 cargo run -- client \
@@ -28,6 +48,14 @@ cargo run -- client \
   --requests-per-thread 100 \
   --packets-per-request 10 \
   --packet-payload-size 1024
+
+# Run client - test HTTPS server with staging certificates (accept invalid certs)
+cargo run -- client \
+  --url https://your-domain.com \
+  --threads 4 \
+  --requests-per-thread 100 \
+  --packets-per-request 10 \
+  --accept-invalid-certs
 
 # Run client - using target-request-size (auto-calculates packets needed for ~10 MB requests)
 cargo run -- client \
@@ -73,7 +101,7 @@ cargo run -- client \
 
 - **src/main.rs**: CLI entry point, uses clap for argument parsing
 - **src/packet.rs**: Binary packet format (encode/decode), CRC32 validation, boundary marker detection
-- **src/server.rs**: HTTP server (hyper), receives packets, detects gaps/corruption/duplicates
+- **src/server.rs**: HTTP/HTTPS server (hyper + rustls-acme), receives packets, detects gaps/corruption/duplicates, supports Let's Encrypt auto-provisioning
 - **src/client.rs**: Multi-threaded HTTP client (reqwest), sends packets with configurable DNS override
 - **src/analysis.rs**: Statistics tracking for both server and client (latency, throughput, loss percentage)
 
@@ -95,6 +123,15 @@ cargo run -- client \
 **DNS Override**: The client can override DNS resolution via `--target-ip` (single IP) or `--cloudflare-region` (multiple IPs from CSV). This allows testing specific Cloudflare edge servers while maintaining correct Host headers.
 
 **Datacenter Verification**: The `--print-colo` flag fetches Cloudflare's `/cdn-cgi/trace` endpoint before running tests to display which datacenter is being hit (colo code, location, IP, etc.). This helps verify that DNS overrides are working correctly and you're hitting the expected edge server.
+
+**HTTPS with Let's Encrypt**: The server supports automatic HTTPS certificate provisioning via Let's Encrypt using the `rustls-acme` crate. When `--https` is enabled, the server:
+- Automatically obtains TLS certificates via ACME HTTP-01 challenge
+- Caches certificates to disk for reuse (default: `./certs/`)
+- Binds to port 443 for HTTPS traffic
+- Handles automatic certificate renewal
+- Defaults to Let's Encrypt staging environment for safety (prevents rate limiting during testing)
+- Use `--acme-production` flag to switch to production certificates
+- Uses tokio-to-futures compatibility layer to bridge rustls-acme (futures-io) with hyper (tokio-io)
 
 **Pseudo-Random Simulation**: Client uses deterministic pseudo-random generation (based on sequence ID and thread ID) to simulate packet drops, corruption, duplication, and truncation. This ensures reproducible test scenarios.
 

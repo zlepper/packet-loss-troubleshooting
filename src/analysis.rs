@@ -46,7 +46,7 @@ impl Stats {
         let avg = sum / count as f64;
 
         // Proper median calculation: average of two middle values for even-sized arrays
-        let median = if count % 2 == 0 {
+        let median = if count.is_multiple_of(2) {
             let mid = count / 2;
             (sorted[mid - 1] + sorted[mid]) / 2.0
         } else {

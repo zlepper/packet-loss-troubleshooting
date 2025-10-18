@@ -15,8 +15,17 @@ use crate::analysis::ServerAnalyzer;
 use crate::models::RequestStats;
 use crate::packet::{PacketParser, ParseError};
 
+pub struct ServerConfig {
+    pub port: u16,
+    pub https: bool,
+    pub domain: Option<String>,
+    pub email: Option<String>,
+    pub cert_cache_dir: String,
+    pub acme_production: bool,
+}
+
 pub struct Server {
-    port: u16,
+    config: ServerConfig,
     analyzer: ServerAnalyzer,
 }
 
@@ -34,51 +43,67 @@ fn detect_sequence_gaps(sequence_ids: &[u64], packets_received: usize) -> (usize
     let packets_expected = (max_seq - min_seq + 1) as usize;
 
     // Handle duplicates: if we received more packets than expected, there are no gaps
-    let gaps_detected = if packets_expected > packets_received {
-        packets_expected - packets_received
-    } else {
-        0
-    };
+    let gaps_detected = packets_expected.saturating_sub(packets_received);
 
     (packets_expected, gaps_detected)
 }
 
 impl Server {
-    pub fn new(port: u16) -> Self {
+    pub fn new(config: ServerConfig) -> Self {
         Self {
-            port,
+            config,
             analyzer: ServerAnalyzer::new(),
         }
     }
 
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port));
+        let analyzer = Arc::new(self.analyzer);
+        let config = self.config;
+
+        if config.https {
+            // HTTPS mode with Let's Encrypt
+            Self::run_https_impl(config, analyzer).await
+        } else {
+            // HTTP mode
+            Self::run_http_impl(config, analyzer).await
+        }
+    }
+
+    fn spawn_connection_handler<T>(io: TokioIo<T>, analyzer: Arc<ServerAnalyzer>)
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        tokio::task::spawn(async move {
+            if let Err(err) = http1::Builder::new()
+                .serve_connection(
+                    io,
+                    service_fn(move |req| handle_request(req, analyzer.clone())),
+                )
+                .await
+            {
+                eprintln!("Error serving connection: {:?}", err);
+            }
+        });
+    }
+
+    fn handle_shutdown(analyzer: &ServerAnalyzer) {
+        println!("\n\nReceived Ctrl+C, shutting down...\n");
+        print_final_report(analyzer);
+    }
+
+    async fn run_http_impl(config: ServerConfig, analyzer: Arc<ServerAnalyzer>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port));
         let listener = TcpListener::bind(addr).await?;
 
         println!("Server listening on http://{}", addr);
         println!("Waiting for packets... (Press Ctrl+C to view statistics and exit)\n");
-
-        let analyzer = Arc::new(self.analyzer);
 
         loop {
             tokio::select! {
                 result = listener.accept() => {
                     match result {
                         Ok((stream, _)) => {
-                            let io = TokioIo::new(stream);
-                            let analyzer = analyzer.clone();
-
-                            tokio::task::spawn(async move {
-                                if let Err(err) = http1::Builder::new()
-                                    .serve_connection(
-                                        io,
-                                        service_fn(move |req| handle_request(req, analyzer.clone())),
-                                    )
-                                    .await
-                                {
-                                    eprintln!("Error serving connection: {:?}", err);
-                                }
-                            });
+                            Self::spawn_connection_handler(TokioIo::new(stream), analyzer.clone());
                         }
                         Err(e) => {
                             eprintln!("Error accepting connection: {:?}", e);
@@ -86,8 +111,78 @@ impl Server {
                     }
                 }
                 _ = tokio::signal::ctrl_c() => {
-                    println!("\n\nReceived Ctrl+C, shutting down...\n");
-                    print_final_report(&analyzer);
+                    Self::handle_shutdown(&analyzer);
+                    break;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn run_https_impl(config: ServerConfig, analyzer: Arc<ServerAnalyzer>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use rustls_acme::caches::DirCache;
+        use rustls_acme::AcmeConfig;
+        use tokio_stream::wrappers::TcpListenerStream;
+        use tokio_stream::StreamExt as TokioStreamExt;
+        use futures::stream::StreamExt;
+        use tokio_util::compat::{TokioAsyncReadCompatExt, FuturesAsyncReadCompatExt};
+
+        let domain = config.domain.as_ref().unwrap().clone();
+        let email = config.email.as_ref().unwrap().clone();
+
+        println!("Starting HTTPS server with Let's Encrypt for domain: {}", domain);
+        println!("Contact email: {}", email);
+        println!("Certificate cache directory: {}", config.cert_cache_dir);
+        if config.acme_production {
+            println!("Using Let's Encrypt PRODUCTION environment");
+        } else {
+            println!("⚠️  Using Let's Encrypt STAGING environment (certificates will not be trusted!)");
+            println!("⚠️  Use --acme-production flag for production certificates");
+        }
+        println!();
+
+        // Create certificate cache directory if it doesn't exist
+        tokio::fs::create_dir_all(&config.cert_cache_dir).await?;
+
+        // Bind TCP listener for HTTPS (port 443)
+        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 443));
+        let tcp_listener = TcpListener::bind(addr).await?;
+        let tcp_stream = TokioStreamExt::map(TcpListenerStream::new(tcp_listener), |result| {
+            result.map(|stream| stream.compat())
+        });
+
+        // Configure ACME
+        let mut acme_config = AcmeConfig::new(vec![domain.clone()])
+            .contact([format!("mailto:{}", email)])
+            .cache(DirCache::new(config.cert_cache_dir.clone()));
+
+        if config.acme_production {
+            acme_config = acme_config.directory_lets_encrypt(true);
+        }
+
+        let mut tls_acceptor = acme_config.incoming(tcp_stream, Vec::new());
+
+        println!("Server listening on https://{}:443", domain);
+        println!("Waiting for packets... (Press Ctrl+C to view statistics and exit)\n");
+
+        loop {
+            tokio::select! {
+                result = StreamExt::next(&mut tls_acceptor) => {
+                    match result {
+                        Some(Ok(tls_stream)) => {
+                            Self::spawn_connection_handler(TokioIo::new(tls_stream.compat()), analyzer.clone());
+                        }
+                        Some(Err(e)) => {
+                            eprintln!("Error accepting TLS connection: {:?}", e);
+                        }
+                        None => {
+                            break;
+                        }
+                    }
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    Self::handle_shutdown(&analyzer);
                     break;
                 }
             }

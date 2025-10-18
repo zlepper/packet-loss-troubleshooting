@@ -32,6 +32,11 @@ fn build_http_client(config: &ClientConfig) -> Result<reqwest::Client, Box<dyn s
     let timeout = Duration::from_secs(config.timeout_secs.unwrap_or(30));
     let mut client_builder = reqwest::Client::builder().timeout(timeout);
 
+    // Accept invalid HTTPS certificates if configured
+    if config.accept_invalid_certs {
+        client_builder = client_builder.danger_accept_invalid_certs(true);
+    }
+
     if let Some(ref target_ip) = config.target_ip {
         // Parse the URL to get domain and port
         let url = reqwest::Url::parse(&config.url)?;
@@ -41,19 +46,6 @@ fn build_http_client(config: &ClientConfig) -> Result<reqwest::Client, Box<dyn s
         // Parse the target IP and create SocketAddr
         let addr: std::net::SocketAddr = format!("{}:{}", target_ip, port).parse()?;
         client_builder = client_builder.resolve(domain, addr);
-    } else if let Some(ref ips) = config.cloudflare_ips {
-        // Use cached Cloudflare IPs from the region
-        let url = reqwest::Url::parse(&config.url)?;
-        let domain = url.host_str().ok_or("Invalid URL: no host")?;
-        let port = url.port_or_known_default().ok_or("Invalid URL: no port")?;
-
-        // Convert IPs to SocketAddrs
-        let addrs: Vec<std::net::SocketAddr> = ips
-            .iter()
-            .map(|ip| std::net::SocketAddr::new(*ip, port))
-            .collect();
-
-        client_builder = client_builder.resolve_to_addrs(domain, &addrs);
     }
 
     Ok(client_builder.build()?)
@@ -148,13 +140,17 @@ fn get_cloudflare_ips_for_region(region: &str) -> Result<Vec<IpAddr>, Box<dyn st
         if matches {
             // Parse CIDR and get the network address (first IP in the range)
             if let Ok(network) = cidr.parse::<ipnet::IpNet>() {
-                ips.push(network.network());
+                let ip = network.network();
+                // Only include IPv4 addresses
+                if ip.is_ipv4() {
+                    ips.push(ip);
+                }
             }
         }
     }
 
     if ips.is_empty() {
-        return Err(format!("No Cloudflare IPs found for region: {}", region).into());
+        return Err(format!("No Cloudflare IPv4 addresses found for region: {}", region).into());
     }
 
     Ok(ips)
@@ -177,8 +173,8 @@ pub struct ClientConfig {
     pub simulate_truncate_percent: Option<f64>,
     pub target_ip: Option<String>,
     pub cloudflare_region: Option<String>,
-    pub cloudflare_ips: Option<Vec<IpAddr>>, // Cached IPs for the region
     pub print_colo: bool,
+    pub accept_invalid_certs: bool,
 }
 
 pub struct Client {
@@ -195,7 +191,7 @@ impl Client {
         // Calculate packets_per_request from target_request_size if provided
         let packets_per_request = if let Some(target_size) = config.target_request_size {
             let packet_size = HEADER_SIZE + config.packet_payload_size + FOOTER_SIZE;
-            let calculated = (target_size + packet_size - 1) / packet_size; // Round up
+            let calculated = target_size.div_ceil(packet_size); // Round up
             let calculated = calculated.max(1); // At least 1 packet
             println!("Client configuration:");
             println!("  Stream ID: {}", stream_id);
@@ -232,14 +228,11 @@ impl Client {
         if let Some(timeout) = config.timeout_secs {
             println!("  Request timeout: {}s", timeout);
         }
-        if let Some(ref ip) = config.target_ip {
-            println!("  Target IP override: {}", ip);
-        }
         if let Some(ref region) = config.cloudflare_region {
             println!("  Loading Cloudflare IPs for region '{}'...", region);
             match get_cloudflare_ips_for_region(region) {
                 Ok(ips) => {
-                    println!("  Cloudflare region: {} ({} IPs found)", region, ips.len());
+                    println!("  Cloudflare region: {} ({} IPv4 addresses found)", region, ips.len());
                     if ips.len() <= 10 {
                         for ip in &ips {
                             println!("    - {}", ip);
@@ -251,13 +244,27 @@ impl Client {
                         }
                         println!("    ... and {} more", ips.len() - 10);
                     }
-                    config.cloudflare_ips = Some(ips); // Cache the IPs
+
+                    // Select one IP using timestamp-based pseudo-random selection
+                    use std::time::{SystemTime, UNIX_EPOCH};
+                    let timestamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos();
+                    let selected_index = (timestamp as usize) % ips.len();
+                    let selected_ip = ips[selected_index];
+
+                    println!("  ✓ Selected IP: {} (index {}/{})", selected_ip, selected_index + 1, ips.len());
+                    config.target_ip = Some(selected_ip.to_string());
                 }
                 Err(e) => {
                     eprintln!("Error loading Cloudflare IPs for region '{}': {}", region, e);
                     eprintln!("Continuing without region-specific targeting.");
                 }
             }
+        }
+        if let Some(ref ip) = config.target_ip {
+            println!("  Target IP override: {}", ip);
         }
 
         // Print simulation settings if any are enabled
@@ -601,8 +608,8 @@ mod tests {
             simulate_truncate_percent: None,
             target_ip: None,
             cloudflare_region: None,
-            cloudflare_ips: None,
             print_colo: false,
+            accept_invalid_certs: false,
         };
 
         let result = create_packet_with_simulation(stream_id, 0, 100, 64, 0, &config);
@@ -631,8 +638,8 @@ mod tests {
             simulate_truncate_percent: None,
             target_ip: None,
             cloudflare_region: None,
-            cloudflare_ips: None,
             print_colo: false,
+            accept_invalid_certs: false,
         };
 
         // Try several sequences - should all be dropped
@@ -661,8 +668,8 @@ mod tests {
             simulate_truncate_percent: None,
             target_ip: None,
             cloudflare_region: None,
-            cloudflare_ips: None,
             print_colo: false,
+            accept_invalid_certs: false,
         };
 
         // Create a non-corrupted packet for comparison
@@ -699,8 +706,8 @@ mod tests {
             simulate_truncate_percent: Some(100.0), // Always truncate
             target_ip: None,
             cloudflare_region: None,
-            cloudflare_ips: None,
             print_colo: false,
+            accept_invalid_certs: false,
         };
 
         let config_clean = ClientConfig {

@@ -19,9 +19,29 @@ struct Cli {
 enum Commands {
     /// Run in server mode to receive and analyze packets
     Server {
-        /// Port to listen on
+        /// Port to listen on (ignored if --https is enabled, which uses 443)
         #[arg(short, long, default_value = "8080")]
         port: u16,
+
+        /// Enable HTTPS with Let's Encrypt
+        #[arg(long)]
+        https: bool,
+
+        /// Domain name for Let's Encrypt certificate (required if --https)
+        #[arg(long, required_if_eq("https", "true"))]
+        domain: Option<String>,
+
+        /// Contact email for Let's Encrypt (required if --https)
+        #[arg(long, required_if_eq("https", "true"))]
+        email: Option<String>,
+
+        /// Directory to cache Let's Encrypt certificates
+        #[arg(long, default_value = "./certs")]
+        cert_cache_dir: String,
+
+        /// Use Let's Encrypt production environment (defaults to staging for safety)
+        #[arg(long)]
+        acme_production: bool,
     },
     /// Run in client mode to send packets
     Client {
@@ -88,6 +108,10 @@ enum Commands {
         /// Print Cloudflare datacenter info before running test (fetches /cdn-cgi/trace)
         #[arg(long)]
         print_colo: bool,
+
+        /// Accept invalid HTTPS certificates (useful for testing with staging certificates)
+        #[arg(long)]
+        accept_invalid_certs: bool,
     },
 }
 
@@ -96,8 +120,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Server { port } => {
-            let server = server::Server::new(port);
+        Commands::Server { port, https, domain, email, cert_cache_dir, acme_production } => {
+            let config = server::ServerConfig {
+                port,
+                https,
+                domain,
+                email,
+                cert_cache_dir,
+                acme_production,
+            };
+            let server = server::Server::new(config);
             server.run().await?;
         }
         Commands::Client {
@@ -117,6 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             target_ip,
             cloudflare_region,
             print_colo,
+            accept_invalid_certs,
         } => {
             let config = client::ClientConfig {
                 url,
@@ -134,8 +167,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 simulate_truncate_percent,
                 target_ip,
                 cloudflare_region,
-                cloudflare_ips: None, // Will be populated by Client::new if region is specified
                 print_colo,
+                accept_invalid_certs,
             };
 
             let client = client::Client::new(config);
